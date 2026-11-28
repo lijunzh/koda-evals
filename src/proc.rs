@@ -51,7 +51,9 @@ pub fn run_with_limit(cmd: &mut Command, limit: Duration) -> Result<Finished> {
     run_with_grace(cmd, limit, INTERRUPT_GRACE)
 }
 
-fn run_with_grace(cmd: &mut Command, limit: Duration, grace: Duration) -> Result<Finished> {
+/// Make `cmd` start in a session of its own, so [`end`] or
+/// [`run_with_limit`] can find everything it leaves.
+pub fn own_session(cmd: &mut Command) {
     // SAFETY: `setsid` is async-signal-safe and touches no memory. It also
     // makes the child a group leader, so `signal_group` reaches it.
     unsafe {
@@ -60,6 +62,38 @@ fn run_with_grace(cmd: &mut Command, limit: Duration, grace: Duration) -> Result
             _ => Ok(()),
         });
     }
+}
+
+/// End a child started with [`own_session`] whose pipes the caller holds:
+/// wait up to `grace` for it to exit by itself (the caller has asked it to,
+/// say by closing its stdin), then interrupt it, then kill it, and kill
+/// whatever is left in its session, as [`run_with_limit`] does. Returns its
+/// exit code, `None` when a signal ended it.
+pub fn end(child: &mut std::process::Child, grace: Duration) -> Result<Option<i32>> {
+    let pid = child.id();
+    let wait = |child: &mut std::process::Child| -> Result<bool> {
+        let stop_by = Instant::now() + grace;
+        while child.try_wait()?.is_none() {
+            if Instant::now() >= stop_by {
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(true)
+    };
+    if !wait(child)? {
+        signal_group(pid, "INT");
+        if !wait(child)? {
+            signal_group(pid, "KILL");
+        }
+    }
+    let status = child.wait()?;
+    kill_session(pid)?;
+    Ok(status.code())
+}
+
+fn run_with_grace(cmd: &mut Command, limit: Duration, grace: Duration) -> Result<Finished> {
+    own_session(cmd);
     let start = Instant::now();
     let mut child = cmd
         .spawn()
@@ -165,6 +199,38 @@ fn signal_group(pid: u32, signal: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A child whose pipes the caller holds: it exits when its stdin
+    /// closes, and a job it left in another group goes with it.
+    #[test]
+    fn a_piped_child_ends_when_asked_and_leaves_no_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let written = tmp.path().join("written");
+        let script = format!(
+            "set -m; (sleep 1; touch '{}') & cat >/dev/null; exit 4",
+            written.display()
+        );
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &script]).stdin(Stdio::piped());
+        own_session(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        drop(child.stdin.take());
+        assert_eq!(end(&mut child, Duration::from_secs(10)).unwrap(), Some(4));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!written.exists());
+    }
+
+    #[test]
+    fn a_piped_child_that_wont_exit_is_killed() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "trap '' INT; sleep 30"])
+            .stdin(Stdio::piped());
+        own_session(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let started = Instant::now();
+        assert_eq!(end(&mut child, Duration::from_millis(200)).unwrap(), None);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     #[test]
     fn reports_the_exit_code() {

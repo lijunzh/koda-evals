@@ -66,6 +66,9 @@ pub const DELEGATION_TOOLS: &[&str] = &["InvokeAgent", "SpawnAgent"];
 /// Tools that change files.
 pub const EDIT_TOOLS: &[&str] = &["Edit", "Write"];
 
+/// Koda's tools that reach the user's other sessions (koda 0.8.3 on).
+pub const PAST_SESSION_TOOLS: &[&str] = &["SearchSessions", "ReadSession"];
+
 /// A leading `cd <dir> &&`, which says nothing about what a command does.
 static LEADING_CD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*cd\s+\S+\s*(?:&&|;)\s*").unwrap());
@@ -726,6 +729,13 @@ impl Transcript {
             .count()
     }
 
+    /// Calls of `SearchSessions` or `ReadSession`, by any agent.
+    pub fn past_session_calls(&self) -> usize {
+        self.tool_calls()
+            .filter(|c| PAST_SESSION_TOOLS.contains(&c.name))
+            .count()
+    }
+
     pub fn behaviour(&self, time_limit_hit: bool) -> Value {
         // A `compaction` with status `started` per attempt, and `completed`
         // with a `summary_tokens` for one that got a summary. Capture turned
@@ -767,6 +777,7 @@ impl Transcript {
             "protocol_version": self.protocol_version(),
             "koda_version": self.koda_version(),
             "delegations": delegations,
+            "past_session_calls": self.past_session_calls(),
             "approval_requests": { "total": approvals, "destructive": destructive },
             "blocked_actions": self.count("action_blocked"),
             "tool_use": self.tool_use(),

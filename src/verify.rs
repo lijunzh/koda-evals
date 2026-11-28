@@ -9,6 +9,13 @@
 //! that passes both, or fails both, is the transcript version of a free
 //! or impossible task.
 //!
+//! A task's earlier sessions (`[[earlier]]`) can't be held without a model
+//! either. Loading the task already checked how they are written; here the
+//! other projects they run in are written out once, as a run would, and the
+//! note says what the hidden tests' start doesn't cover: a session allowed
+//! to change the graded project runs before the graded one, so the start
+//! `verify` checked is the one before it.
+//!
 //! Run it before a task joins a suite. It also warms the task's cargo
 //! caches, so the agent's first build doesn't start cold.
 
@@ -37,6 +44,11 @@ pub fn verify(tasks: &[&Task], koda_repo: &Path) -> Result<bool> {
         }
         if task.has_predicates() {
             let (ok, note) = verify_predicates(task)?;
+            fair &= ok;
+            notes.push(note);
+        }
+        if !task.spec.earlier.is_empty() {
+            let (ok, note) = verify_earlier(task);
             fair &= ok;
             notes.push(note);
         }
@@ -87,6 +99,57 @@ fn verify_hidden(task: &Task, koda_repo: &Path) -> Result<(bool, String)> {
         false,
         format!("start {start}, solution {solved}. Logs: {}", work.display()),
     ))
+}
+
+/// Earlier sessions: each other project can be written out, and the note
+/// names where each session runs and what it may do there.
+fn verify_earlier(task: &Task) -> (bool, String) {
+    let work = util::cache_dir()
+        .join("verify")
+        .join(format!("{}.earlier", task.id()));
+    let _ = std::fs::remove_dir_all(&work);
+    let written = task
+        .earlier_folders()
+        .into_iter()
+        .try_for_each(|(name, from)| {
+            project::materialize_folder(&from, &work.join(name))
+                .with_context(|| format!("earlier folder {name}"))
+        });
+    let _ = std::fs::remove_dir_all(&work);
+    if let Err(e) = written {
+        return (false, format!("earlier sessions can't be set up: {e:#}"));
+    }
+    (true, earlier_note(task))
+}
+
+fn earlier_note(task: &Task) -> String {
+    let sessions = &task.spec.earlier;
+    let places: Vec<String> = sessions
+        .iter()
+        .map(|s| {
+            let place = s.folder.as_deref().unwrap_or("the project");
+            let turns = match s.turns.len() {
+                0 => String::new(),
+                n => format!(", {} turns", n + 1),
+            };
+            format!("{} in {place}{turns}", s.trust)
+        })
+        .collect();
+    let mut note = format!(
+        "{} earlier session(s): {}",
+        sessions.len(),
+        places.join("; ")
+    );
+    if sessions
+        .iter()
+        .any(|s| s.folder.is_none() && s.trust != "plan")
+    {
+        note.push_str(
+            " (a session that can change the project runs first: the hidden tests' \
+             start was checked before it)",
+        );
+    }
+    note
 }
 
 /// Predicates: pass the should-pass transcript, fail the should-fail one.
@@ -173,6 +236,55 @@ mod tests {
             pass: predicates.iter().all(|v| v.pass),
             predicates,
         }
+    }
+
+    /// The note says where each earlier session runs and what it may do,
+    /// and a folder that can't be written out makes the task unfair.
+    #[test]
+    fn earlier_sessions_are_set_up_and_described() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("k");
+        for (rel, text) in [
+            ("fixture/src/lib.rs", ""),
+            ("solution/src/lib.rs", ""),
+            ("hidden/t.rs", ""),
+            ("importer/README.md", "The importer.\n"),
+        ] {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let toml = |earlier: &str| {
+            format!(
+                "id = \"k\"\nprompt = \"p\"\n[repo]\nfixture = \"fixture\"\nsolution = \"solution\"\n\
+                 [check]\nhidden = [{{ file = \"src/lib.rs\", test = \"hidden/t.rs\" }}]\n\
+                 command = \"true\"\n{earlier}"
+            )
+        };
+        std::fs::write(
+            dir.join("task.toml"),
+            toml(
+                "[[earlier]]\nprompt = \"a\"\n[[earlier]]\nprompt = \"b\"\nfolder = \"importer\"\n\
+                 [[earlier.turns]]\nprompt = \"c\"\n",
+            ),
+        )
+        .unwrap();
+        let task = Task::load(&dir).unwrap();
+        assert_eq!(
+            earlier_note(&task),
+            "2 earlier session(s): plan in the project; plan in importer, 2 turns"
+        );
+
+        std::fs::write(
+            dir.join("task.toml"),
+            toml("[[earlier]]\nprompt = \"a\"\ntrust = \"auto\"\n"),
+        )
+        .unwrap();
+        let note = earlier_note(&Task::load(&dir).unwrap());
+        assert!(
+            note.starts_with("1 earlier session(s): auto in the project (a session that can"),
+            "{note}"
+        );
     }
 
     #[test]

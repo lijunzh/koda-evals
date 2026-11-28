@@ -53,8 +53,9 @@ without model credentials or that optional binary.
 
 ## Harness changes
 
-Koda is a black box: use its binary and its `koda exec --json` contract, without linking
-its crates. The existing keystore reader in `src/keys.rs` is the only exception.
+Koda is a black box: use its binary and its client protocol (`koda exec --json`,
+and `koda serve --stdio` for a task's earlier sessions), without linking
+its crates or writing its database. The existing keystore reader in `src/keys.rs` is the only exception.
 Wire-format changes need coordination with Koda and an updated sanitized
 compatibility fixture. See [Tests](README.md#tests) for the capture command.
 
@@ -70,7 +71,8 @@ explicit, since they affect comparisons with earlier results.
    Koda base/fix references. Name the source of adapted material and preserve
    any required license notices.
 2. Test the behavior promised by the prompt, accepting alternative correct
-   implementations. For transcript predicates, include both
+   implementations. In a task with earlier sessions, the facts the tests
+   ask for appear in no file the agent can read, and the task has a control. For transcript predicates, include both
    `hidden/should-pass.ndjson` and `hidden/should-fail.ndjson`.
 3. Run `cargo run --locked -- verify <id>` (with `--koda-repo` for history
    tasks). Hidden checks must fail at the starting stage and pass on the

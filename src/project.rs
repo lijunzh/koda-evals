@@ -114,6 +114,25 @@ pub fn materialize_with(
                 .with_context(|| format!("write the pinned {name}"))?;
         }
     }
+    commit_start(dest)?;
+    if let Some(uncommitted) = task.uncommitted_dir() {
+        copy_dir(&uncommitted, dest)?;
+    }
+    if let (Source::Fixture { solution, .. }, Stage::Solved, Some(message)) =
+        (&task.source, stage, &task.spec.repo.solution_commit)
+    {
+        copy_dir(solution, dest)?;
+        let mut add = vec!["add", "--"];
+        let files = relative_files(solution)?;
+        add.extend(files.iter().map(String::as_str));
+        git(dest, &add)?;
+        git(dest, &["commit", "-q", "--no-verify", "-m", message])?;
+    }
+    Ok(())
+}
+
+/// Make `dest` a git repository whose one commit is everything in it.
+fn commit_start(dest: &Path) -> Result<()> {
     stamp(dest)?;
     git(dest, &["init", "-q", "-b", "main"])?;
     // The agent's own git calls read the owner's global config. Pin what
@@ -131,19 +150,34 @@ pub fn materialize_with(
     ignore_target(dest)?;
     git(dest, &["add", "-A"])?;
     git(dest, &["commit", "-q", "--no-verify", "-m", "task start"])?;
-    if let Some(uncommitted) = task.uncommitted_dir() {
-        copy_dir(&uncommitted, dest)?;
+    Ok(())
+}
+
+/// Write another project an earlier session ran in: `src`, a directory of
+/// the task, as a single-commit repository at `dest` (which must not exist),
+/// as the graded project is one.
+pub fn materialize_folder(src: &Path, dest: &Path) -> Result<()> {
+    if dest.exists() {
+        bail!("{} already exists", dest.display());
     }
-    if let (Source::Fixture { solution, .. }, Stage::Solved, Some(message)) =
-        (&task.source, stage, &task.spec.repo.solution_commit)
-    {
-        copy_dir(solution, dest)?;
-        let mut add = vec!["add", "--"];
-        let files = relative_files(solution)?;
-        add.extend(files.iter().map(String::as_str));
-        git(dest, &add)?;
-        git(dest, &["commit", "-q", "--no-verify", "-m", message])?;
-    }
+    std::fs::create_dir_all(dest)?;
+    copy_dir(src, dest)?;
+    commit_start(dest)
+}
+
+/// Make everything in the project part of its start commit: what earlier
+/// sessions changed there, their own commits included, is where the graded
+/// session starts, so [`capture_diff`] and the hidden tests see the graded
+/// session's work alone. The project stays a single-commit repository.
+pub fn absorb_into_start(dir: &Path) -> Result<()> {
+    let roots = git(dir, &["rev-list", "--max-parents=0", "HEAD"])?;
+    let start = roots.lines().last().context("the project has no commit")?;
+    git(dir, &["reset", "-q", "--soft", start])?;
+    git(dir, &["add", "-A"])?;
+    git(
+        dir,
+        &["commit", "-q", "--amend", "--no-verify", "-m", "task start"],
+    )?;
     Ok(())
 }
 
@@ -578,6 +612,42 @@ mod tests {
         // The saved diff counts the agent's commit as well as its edits.
         let stat = capture_diff(&solved, &tmp.path().join("p.diff")).unwrap();
         assert_eq!(stat.files, 3);
+    }
+
+    /// What an earlier session left, edits and commits alike, becomes the
+    /// start: the graded session's diff holds only its own change.
+    #[test]
+    fn what_earlier_sessions_changed_is_part_of_the_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.txt"), "one\n").unwrap();
+        std::fs::write(src.join("b.txt"), "one\n").unwrap();
+        let dir = tmp.path().join("project");
+        materialize_folder(&src, &dir).unwrap();
+        assert!(materialize_folder(&src, &dir).is_err());
+        assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "");
+
+        // An earlier session commits one change and leaves another.
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        git(&dir, &["commit", "-qam", "earlier", "--no-verify"]).unwrap();
+        std::fs::write(dir.join("notes.txt"), "left behind\n").unwrap();
+        absorb_into_start(&dir).unwrap();
+        assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]).unwrap(), "1\n");
+        assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "");
+        let stat = capture_diff(&dir, &tmp.path().join("none.patch")).unwrap();
+        assert_eq!(stat.files, 0);
+
+        // The graded session's change is the whole diff.
+        std::fs::write(dir.join("b.txt"), "graded\n").unwrap();
+        let patch = tmp.path().join("d.patch");
+        let stat = capture_diff(&dir, &patch).unwrap();
+        assert_eq!(stat.files, 1);
+        let patch = std::fs::read_to_string(patch).unwrap();
+        assert!(
+            patch.contains("+graded") && !patch.contains("two"),
+            "{patch}"
+        );
     }
 
     #[test]

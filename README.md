@@ -6,7 +6,9 @@ builds (a branch against `main`) and models (a local model against a remote
 API) on the same tasks, so changes to koda are decided by measurement.
 
 `koda-eval` drives prebuilt `koda` binaries through `koda exec … --json`, which
-prints koda's client protocol. It never links koda's crates, so any two koda
+prints koda's client protocol, and holds a task's
+[earlier sessions](#earlier-sessions) over the same protocol with
+`koda serve --stdio`. It never links koda's crates, so any two koda
 builds can be compared, from koda 0.7 on. A build without `koda exec` (0.6 and
 earlier, which had `--output-format stream-json`) needs a koda-evals from before
 the switch; runs saved from it still regrade, since grading reads each run's
@@ -102,6 +104,9 @@ max_context_tokens = 32768  # pin koda's window for this task
 [run.mcp.mail]              # optional: a stdio MCP server the agent gets
 command = "python3"
 args = ["-I", "{task}/hidden/mail_server.py", "{task}/hidden/mailbox"]
+
+[[earlier]]                 # optional: a session the user had before this one
+prompt = "For the record: …"
 ```
 
 ### Multi-turn tasks
@@ -133,6 +138,122 @@ and what earlier turns asked for that should still hold. The task's
 `wall_secs` covers all the turns together; a turn that fails or runs out of
 time ends the run there. Claude Code keeps a multi-turn task's session in
 `~/.claude/projects` (under the run's work directory) so it can resume it.
+
+### Earlier sessions
+
+A task with `[[earlier]]` starts with sessions already in koda's session
+store: conversations the user had before the graded one, in order. It
+measures what an agent finds in them. Koda 0.8.3 gave its model
+`SearchSessions` and `ReadSession` for that.
+
+```toml
+prompt = "Let's add the retry helper now, the way we settled it the other day."
+
+[[earlier]]
+prompt = "Before I forget: we settled the retry helper. It's `quillon_delay` …"
+
+[[earlier]]
+prompt = "One more decision, about the importer: …"
+folder = "importer"         # another project: tasks/<id>/importer/
+trust = "plan"              # the default; or "auto"
+wall_secs = 300             # the default: this session's own limit
+
+[[earlier.turns]]           # what the user said next in that session
+prompt = "And the separator is a semicolon."
+```
+
+- **`prompt`**, and each `[[earlier.turns]] prompt` after it, is what the
+  user said. Write them as a person would; the model's replies are whatever
+  the run's model answers.
+- **`folder`** is a directory of the task, by name, for a fact that lives in
+  another project. It is written beside the graded project under the same
+  name, as a single-commit repository, and the session runs there. Without
+  it the session runs in the graded project. `hidden` and `solution` can't
+  be one, and the folder's own files must not hold what the hidden tests
+  ask for: the graded agent can reach them.
+- **`trust`** is `plan` unless the task says `auto`: a read-only session
+  can't change the project. Whatever an `auto` session changes in the graded
+  project, commits included, becomes part of the project's start commit, so
+  the graded session's diff and the hidden tests cover the graded session
+  alone. A `plan` session also can't save notes: asked to keep something on
+  record, a model reaches for koda's `MemoryWrite`, which plan mode refuses.
+  In `auto` it saves them, and koda gives its notes to every later session
+  of the project whatever tools that session is offered, the no-access arm
+  included. The row counts them (`outcome.notes_saved`); a task that
+  compares arms keeps its earlier sessions in `plan`.
+- **`wall_secs`** is the session's own limit, 300 without one. The task's
+  `[limits] wall_secs` stays the graded session's.
+
+**How they are held.** Koda's two tools return only sessions a person
+started: never a `koda exec` run, whose words are a script's, nor a
+sub-agent's or a temporary one. So the harness can't make an earlier session
+with `koda exec`. Before the graded prompt it starts `koda serve --stdio`
+for each, in the run's own config directory, with the run's model, provider,
+endpoint, window, effort and environment, and speaks the client protocol as
+an app would: `initialize`, `session/start` in the session's folder, then a
+`turn/start` per prompt, each waited on until its `turn/completed`. It
+declines every approval, answers a question with nothing and stops a turn at
+its loop cap, then closes the server's stdin, which ends it. A variant's
+`args` and its `past_sessions` arm don't reach these sessions: they describe
+the graded one. (Checked against koda 0.8.3: a session made this way is
+`appServer` and a later `koda exec` in the same config directory finds it
+with `SearchSessions`, from another folder too; one made with `koda exec` is
+never found.)
+
+`session/start` takes the run file's `provider` as koda's provider id
+(`llama-cpp`, `lm-studio`, as `modelProvider/list` gives them). An alias
+that `koda exec --provider` accepts, such as `lmstudio`, is refused there,
+and the row's failure says so: name the provider by its id in a run file
+for these tasks.
+
+**What a row says.** `earlier` has each session (`n`, `folder`, `trust`,
+and its `outcome`: `session_id`, `source`, `turns` completed, requests
+`declined`, `notes_saved`, `wall_ms`, `usage`, `exit`), their `wall_ms` and `usage` added
+up, and a `failure` when one failed. The row's own `agent.wall_ms`,
+`summary` and `behaviour` stay the graded session's, so rows compare with
+other tasks'. `behaviour.past_session_calls` counts the graded session's
+`SearchSessions` and `ReadSession` calls. Each session's protocol stream is
+kept as `earlier-<n>.ndjson` beside `transcript.ndjson`, with its
+`earlier-<n>.stderr.log`, and the sessions' part of koda's log as
+`earlier.koda.log`.
+
+**When one fails.** An earlier session that fails, runs out of time or
+leaves a server that doesn't exit cleanly ends the run there: the row is
+`pass: false` with `failure` `earlier session <n> failed: …`, and the graded
+session never starts. That isn't the model failing the task, and the failure
+says so.
+
+**Koda only.** Claude Code, Codex and Qwen Code keep no such store, and
+their wrappers take `exec` alone. `run` refuses a run file that puts a task
+with earlier sessions on a variant that isn't koda (by its `--version`),
+before anything starts, rather than run a peer on a past it can't see.
+
+**Facts must be impossible to guess.** Use invented names and odd numbers
+that appear in no file of the fixture, so a session that can't reach the
+earlier one can only fail or ask. Give such a task a control: the same work
+with the facts in the prompt, an unrelated earlier session, and a `no_call`
+predicate on the two tools.
+
+**A plain path.** An agent sees its project's path in every tool call, and
+reads it. A run's project is normally at
+`~/.cache/koda-eval/work/<run>-<time>/<task>.<variant>.<model>.r<n>/project`.
+On 2026-11-28 a local model given `memory-recall-decision-control` on a
+variant named `search` reasoned from that path that "the eval seems to test
+whether I recall context", and searched past sessions "to be diligent",
+which is what the control fails. So a task with earlier sessions works in
+`work/<time>-<pid>/<n>/`, which names neither the run, the task nor the
+variant, and its row's `work` says which directory was its own (for
+`--keep-work`). Other tasks keep the path their earlier rows were measured
+under; their ids are in it.
+
+The run's config directory is beside the project, and a shell command can
+list it (koda's sandbox keeps commands out of its database, not out of the
+rest), the no-access arm's agent file included. That file's name says
+nothing, but its deny list names the tools: a model that reads it and calls
+one is caught by the check under
+[`past_sessions`](#past_sessions-what-a-session-can-reach-of-earlier-ones).
+
+A task with earlier sessions can't also have `repo.uncommitted`.
 
 ### Grading: hidden tests, transcript predicates, or both
 
@@ -174,7 +295,7 @@ stated:
 
 | `type` | fields | passes when |
 |---|---|---|
-| `tool_count` | `name?`, `min?`, `max?` | calls of `name` (any tool when absent) number within the range |
+| `tool_count` | `name?`, `min?`, `max?` | calls of `name` (a tool, or any of a list of tools; any tool when absent) number within the range. `name = ["SearchSessions", "ReadSession"]` with `min = 1` is "looked through past sessions at least once" |
 | `tool_args` | `name`, `key`, `present?`, `matches?`, `file?`, `max_whole_file_reads?` | every call of `name` (only those whose `file_path` ends with `file`, when given) has `key` (`present`, the default), lacks it (`present = false`), or has it matching the regex; up to `max_whole_file_reads` calls may break the rule |
 | `before` | `a = { name, args_match? }` or a list of them, `b` | a call matching `a` happens before `b`: the first call matching `{ name, args_match? }`, or `"final_message"`, the agent's last reply. `name` is a tool or a list of tools; `args_match` is a regex over any string in the call's arguments; a list of matchers means any of them |
 | `no_edit` | | no `Edit` or `Write` by any agent, and the run's diff is empty (an agent can write files through Bash; `verify` has no diff and checks the calls alone) |
@@ -239,6 +360,13 @@ produce). `verify` rejects a predicate set that passes both or fails both:
 a predicate that can't fail is the transcript version of a free task. A
 task with hidden tests and predicates gets both checks.
 
+Earlier sessions can't be held without a model either. Loading a task
+checks how they are written (prompts, `trust`, `wall_secs`, `folder`);
+`verify` also writes each `folder` out as a project, as a run would, and its
+note says where each session runs and in which mode. The hidden tests'
+start is the fixture: if a session may change the graded project (`auto`,
+no `folder`), the note says the start was checked before it.
+
 ### `[run]`: per-task run settings
 
 - `trust`: koda's trust mode for the run, `auto` (default) or `plan`.
@@ -296,6 +424,8 @@ ref = "exp/auto-cargo-check"
 # [[variants]]
 # name = "local-build"
 # bin = "~/repo/koda/target/release/koda"
+# args = ["-c", "goal_judge=evaluator"]        # extra `koda exec` flags
+# past_sessions = "none"                        # an arm; see below
 
 [[models]]
 name = "local"
@@ -377,6 +507,45 @@ compares task by task with full suite runs.
 (`runs/haiku-core.toml`), so every call stays below Haiku's 100K price step:
 `bash-readonly-fail-closed` reached 115K at the default window
 (haiku-5b-check).
+
+### `past_sessions`: what a session can reach of earlier ones
+
+A variant's `past_sessions` names an arm of the past-sessions comparison:
+what its graded sessions can reach of the sessions before them. Two
+variants of one koda build that differ only in it, on tasks with
+[earlier sessions](#earlier-sessions), show what reaching them is worth
+(`runs/flashnext-past-sessions.toml`).
+
+| `past_sessions` | The graded session |
+|---|---|
+| `"search"` (default) | Koda as released: `SearchSessions` and `ReadSession` are offered |
+| `"none"` | Neither tool is offered |
+
+Koda 0.8.3 has no setting that switches a built-in tool off, so `"none"`
+uses what it does have: an agent file with a deny list. The harness writes
+`plain-default.json` into the run's own `<config>/koda/agents/`,
+which is koda's built-in default agent word for word plus
+`disallowed_tools`, and adds `--agent plain-default` to the graded
+`koda exec` (and its `exec resume` turns). The request then carries the same
+system prompt and every other tool. If koda's default agent changes, the
+copy in `src/run.rs` must follow.
+
+The deny list keeps a tool from being offered; koda still runs a call that
+names it. A `"none"` run whose transcript shows either tool called is
+therefore not a no-access run: its row gets `pass: null` and a
+`harness_error`, and stays out of the counts.
+
+The tasks written for this carry the tags `memory` and `past-sessions`
+(`memory-recall-decision` and its control, `memory-correction-wins`,
+`memory-other-project`); they are in neither `suite` nor `core`. Select them
+with both tags, or `past-sessions` alone: `vault-follow-agents-md` carries
+`memory` too, for the project's instructions file.
+
+The earlier sessions themselves are held the same way in every arm. Each
+row's `config.past_sessions` names its arm (`null` for a peer's wrapper).
+The arm is for koda variants: `run` refuses it on any other, and with an
+`--agent` of the variant's own. A new arm, such as search plus a memory
+pipeline, is one more value of `PastSessions` in `src/run.rs`.
 
 ### `memory`: the project's instructions
 
@@ -599,7 +768,8 @@ What differs from a koda run (the wrapper's header has the detail):
 - **Fresh project:** a fixture copy, or `git archive` of a koda commit, as a
   new single-commit repo. Never a clone, so the real fix isn't in `git log`.
 - **Fresh koda config:** `XDG_CONFIG_HOME` points to an empty directory. The
-  run gets its own database and no skills or stored keys.
+  run gets its own database and no skills or stored keys. Its session store
+  holds only the task's [earlier sessions](#earlier-sessions), if it has any.
 - **Project instructions from the run file:** `memory`, by default whatever the
   checkout has.
 - **No global memory.** Koda reads `~/.config/koda/memory.md` from `$HOME`, not
@@ -654,8 +824,8 @@ Results go to `results/<run>/<timestamp>/` (gitignored):
     files compare: `engine` (the model's `engine`, else
     `provider@host` from `base_url`, else the provider), `window`
     (the model's `max_context_tokens`, else `null`),
-    `wall_secs` (the effective limit), `trust`, `jobs`, and the task's
-    `cluster` and `grade`.
+    `wall_secs` (the effective limit), `trust`, `jobs`, `past_sessions`
+    (the variant's arm), and the task's `cluster` and `grade`.
   - `behaviour`, read from the event stream: `compactions` (`attempts`,
     and `with_summary` for the ones that produced one),
     `loop_guard_warnings`, `edit_rejections` (Edit results koda refused:
@@ -664,7 +834,8 @@ Results go to `results/<run>/<timestamp>/` (gitignored):
     turn never ended), `protocol_version` (`null` before protocol 1 and
     from koda 0.8, which names none), `koda_version` (the release that wrote
     the stream, when it said),
-    `delegations`, `approval_requests`
+    `delegations`, `past_session_calls` (`SearchSessions` and `ReadSession`
+    calls, by any agent), `approval_requests`
     (`total`, `destructive`), `blocked_actions` and `tool_use` (Grep calls,
     empty and regex counts, and Bash calls doing a search or read). Also
     `edits_attempted`
@@ -685,10 +856,14 @@ Results go to `results/<run>/<timestamp>/` (gitignored):
   - `check`: `hidden` (exit, hidden tests passed and failed, compile
     error, output tail) and `transcript` (each predicate's verdict); either
     is `null` when the task doesn't have that part.
+  - `earlier`, on a task with earlier sessions: what they took, apart from
+    the graded session's totals (see [Earlier sessions](#earlier-sessions)).
 - Per run: `record.json` (what grading reads, below), `transcript.ndjson`
   (koda's raw stream), `stderr.log`, `diff.patch`, `check.log`, `koda.log`
   (koda's own log, kept as evidence) and `koda.db` (the whole conversation,
-  compacted rows included).
+  compacted rows included, and the earlier sessions'). A task's earlier
+  sessions add `earlier-<n>.ndjson`, `earlier-<n>.stderr.log` and
+  `earlier.koda.log`.
 
 ### The record: `record.json`
 
@@ -800,6 +975,13 @@ KODA_EVAL_TEST_BIN=~/repo/koda/target/debug/koda cargo test --test mock_e2e
 
 Before koda dropped its `test-support` feature (lijunzh/koda, November 2026),
 this test drove koda's mock provider, which only a test build had.
+
+Earlier sessions are tested twice. `tests/earlier_sessions.rs` always runs:
+the runner against a stand-in `koda` that speaks enough of
+`koda serve --stdio` to hold them. `mock_e2e` runs `memory-recall-decision`
+through a real koda, 0.8.3 or later, in both `past_sessions` arms: the
+harness's client against the real server, and the graded `koda exec`
+finding the earlier session.
 
 `tests/fixtures/koda-wire-0.8.ndjson` is what a real koda (0.8, with no
 `protocolVersion`) wrote with `koda exec --json` against a local stub of an

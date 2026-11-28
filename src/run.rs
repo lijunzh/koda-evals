@@ -7,6 +7,11 @@
 //! Runs share nothing: each one's cargo target directory is a clone of the
 //! task's cache (see `project::seed_target`), so dependencies compile once
 //! and no run sees another's build. Their wall times are contended.
+//!
+//! A task with `[[earlier]]` sessions gets them first, in the same config
+//! directory, through `koda serve --stdio` (see `earlier.rs`): what the
+//! graded session then finds in koda's session store. Only the graded
+//! session is graded, timed and counted in the row's totals.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -23,8 +28,8 @@ use serde_json::{Value, json};
 
 use crate::project::{self, Memory, Stage};
 use crate::task::{self, Task};
-use crate::transcript::Transcript;
-use crate::{build, check, keys, klog, proc, util};
+use crate::transcript::{PAST_SESSION_TOOLS, Transcript};
+use crate::{build, check, earlier, keys, klog, proc, util};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,6 +102,76 @@ pub struct Variant {
     /// differ in a setting.
     #[serde(default)]
     pub args: Vec<String>,
+    /// What this variant's graded sessions can reach of the user's earlier
+    /// sessions: `"search"` (the default) or `"none"`. Koda variants only.
+    #[serde(default)]
+    pub past_sessions: PastSessions,
+}
+
+/// An arm of the past-sessions comparison: what a graded session can reach
+/// of the sessions before it. A new arm is a variant here, its name in
+/// [`PastSessions::label`] and what it changes in [`PastSessions::apply`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PastSessions {
+    /// Koda as released: the model is offered `SearchSessions` and
+    /// `ReadSession`.
+    #[default]
+    Search,
+    /// `"none"`. Neither tool is offered: the session knows only what its
+    /// prompt and its project say.
+    #[serde(rename = "none")]
+    NoAccess,
+}
+
+/// The agent file the `none` arm runs the graded session as. The agent's
+/// shell can list the run's config directory, so the name doesn't say what
+/// the file is for.
+const NO_PAST_SESSIONS_AGENT: &str = "plain-default";
+
+impl PastSessions {
+    /// The arm's name, as run files spell it and rows record it.
+    pub fn label(self) -> &'static str {
+        match self {
+            PastSessions::Search => "search",
+            PastSessions::NoAccess => "none",
+        }
+    }
+
+    /// Set the arm up in the run's config directory, and return the flags
+    /// the graded `koda exec` takes for it. Earlier sessions run without
+    /// them: an arm changes what the graded session can reach, not what
+    /// happened before it.
+    ///
+    /// Koda 0.8.3 has no setting that switches a built-in tool off, so
+    /// `none` runs the graded session as an agent file with a deny list:
+    /// koda's built-in default agent, word for word, plus
+    /// `disallowed_tools`. Koda reads user agents from `<config>/agents/`,
+    /// which is the run's own. If koda's default agent changes, this copy
+    /// must follow, or the arms differ by more than the two tools.
+    fn apply(self, config: &Path) -> Result<Vec<String>> {
+        match self {
+            PastSessions::Search => Ok(Vec::new()),
+            PastSessions::NoAccess => {
+                let agents = config.join("koda").join("agents");
+                std::fs::create_dir_all(&agents)?;
+                let agent = json!({
+                    "name": "koda",
+                    "description": "Default interactive agent with full tool access.",
+                    "system_prompt":
+                        "You are an interactive CLI agent for software engineering tasks.",
+                    "allowed_tools": [],
+                    "disallowed_tools": PAST_SESSION_TOOLS,
+                    "trust": "auto",
+                });
+                std::fs::write(
+                    agents.join(format!("{NO_PAST_SESSIONS_AGENT}.json")),
+                    serde_json::to_string_pretty(&agent)?,
+                )?;
+                Ok(vec!["--agent".into(), NO_PAST_SESSIONS_AGENT.into()])
+            }
+        }
+    }
 }
 
 /// A variant with its binary in hand.
@@ -107,6 +182,54 @@ struct Built {
     git_ref: Option<String>,
     sha: Option<String>,
     args: Vec<String>,
+    past_sessions: PastSessions,
+}
+
+impl Built {
+    /// Whether the binary is koda itself, by what `--version` printed. The
+    /// peers' wrappers (`bin/*-as-koda`) print their agent's version; they
+    /// take `exec` only, and their agents keep no session store.
+    fn is_koda(&self) -> bool {
+        self.version.starts_with("koda ")
+    }
+}
+
+/// Refuse what can't be run fairly: an arm, or a task that starts with
+/// earlier sessions, on a variant that isn't koda. A peer has no store for
+/// those sessions, so its run would be the no-access arm under another name.
+fn check_past_sessions(variants: &[Built], tasks: &[&Task]) -> Result<()> {
+    for variant in variants {
+        if variant.past_sessions == PastSessions::NoAccess
+            && variant.args.iter().any(|a| a == "--agent" || a == "-a")
+        {
+            bail!(
+                "variant {:?}: past_sessions = \"none\" runs koda as its own agent file, \
+                 so the variant's args can't name an agent too",
+                variant.name
+            );
+        }
+        if variant.is_koda() {
+            continue;
+        }
+        if variant.past_sessions != PastSessions::Search {
+            bail!(
+                "variant {:?}: past_sessions is for koda variants; {} reports {:?}",
+                variant.name,
+                variant.bin.display(),
+                variant.version
+            );
+        }
+        if let Some(task) = tasks.iter().find(|t| !t.spec.earlier.is_empty()) {
+            bail!(
+                "task {} starts with earlier sessions, which need koda's session store; \
+                 variant {:?} is {:?}, not koda. Leave the task or the variant out",
+                task.id(),
+                variant.name,
+                variant.version
+            );
+        }
+    }
+    Ok(())
 }
 
 /// API keys never go in a run file: koda reads them from the environment
@@ -231,8 +354,10 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
             git_ref: variant.git_ref.clone(),
             sha,
             args: variant.args.clone(),
+            past_sessions: variant.past_sessions,
         });
     }
+    check_past_sessions(&variants, &tasks)?;
 
     // Keys the runs inherit from koda's keystore. Names only ever reach
     // the log and meta.json; the values go straight into the child's
@@ -270,6 +395,7 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
         "variants": variants.iter().map(|v| json!({
             "name": v.name, "bin": v.bin, "version": v.version,
             "ref": v.git_ref, "sha": v.sha, "args": v.args,
+            "past_sessions": v.is_koda().then(|| v.past_sessions.label()),
         })).collect::<Vec<_>>(),
         // Task projects have no toolchain pin of their own, so they build
         // with rustup's default.
@@ -288,6 +414,11 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
     let work_root = util::cache_dir()
         .join("work")
         .join(format!("{}-{stamp}", run.name));
+    // Where a task with earlier sessions works: a path that names neither
+    // the run, the task nor the variant (see `plain_work`).
+    let plain_root = util::cache_dir()
+        .join("work")
+        .join(format!("{stamp}-{}", std::process::id()));
     let mut results = File::create(out.join("results.jsonl"))?;
 
     // Every run, in the order a sequential pass would take them.
@@ -299,7 +430,11 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
                     let slot = format!("{}.{}.r{repeat}", variant.name, model.name);
                     let art = out.join(task.id()).join(&slot);
                     std::fs::create_dir_all(&art)?;
-                    let work = work_root.join(format!("{}.{slot}", task.id()));
+                    let work = if plain_work(task) {
+                        plain_root.join(format!("{:03}", jobs.len() + 1))
+                    } else {
+                        work_root.join(format!("{}.{slot}", task.id()))
+                    };
                     jobs.push(Job {
                         n: jobs.len() + 1,
                         task,
@@ -324,6 +459,11 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
 
     let mut finish = |job: &Job, mut row: Value| -> Result<()> {
         row["artifacts"] = json!(job.art.strip_prefix(&out).unwrap_or(&job.art));
+        if plain_work(job.task) {
+            // Its name says nothing, so the row says which run's it was:
+            // where `--keep-work` left the project.
+            row["work"] = json!(job.work);
+        }
         writeln!(results, "{row}")?;
         results.flush()?;
         if let Some(pass) = row["pass"].as_bool() {
@@ -407,6 +547,20 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Whether a run of `task` works in a directory with a plain name. An agent
+/// sees its project's path in every tool call, and reads it: on
+/// 2026-11-28 a local model handed a control task found "the task name
+/// mentions memory-recall-decision-control" and "the session name is
+/// ….search" in its path, concluded "the eval seems to test whether I
+/// recall context", and searched past sessions "to be diligent", which is
+/// what the control fails. So a task with earlier sessions, whose point is
+/// what the agent goes looking for, gets `work/<time>-<pid>/<n>` in place
+/// of `work/<run>-<time>/<task>.<variant>.<model>.r<n>`. Other tasks keep
+/// the path their earlier rows were measured under.
+fn plain_work(task: &Task) -> bool {
+    !task.spec.earlier.is_empty()
+}
+
 /// One task × variant × model × repeat, with its directories decided.
 struct Job<'a> {
     /// 1-based position in the sequential order, for the progress lines.
@@ -439,6 +593,7 @@ impl Job<'_> {
             variant: &self.variant.name,
             bin: &self.variant.bin,
             args: &self.variant.args,
+            past_sessions: self.variant.is_koda().then_some(self.variant.past_sessions),
             model: self.model,
             repeat: self.repeat,
             art: &self.art,
@@ -518,6 +673,9 @@ struct RunOne<'a> {
     bin: &'a Path,
     /// The variant's extra flags.
     args: &'a [String],
+    /// The variant's past-sessions arm; `None` for a peer's wrapper, which
+    /// has no such thing.
+    past_sessions: Option<PastSessions>,
     model: &'a Model,
     repeat: u32,
     art: &'a Path,
@@ -547,7 +705,7 @@ impl RunOne<'_> {
         head: &[&OsStr],
         project: &Path,
         config: &Path,
-        target: &Path,
+        arm: &[String],
         wall_secs: u64,
         append: bool,
     ) -> Result<proc::Finished> {
@@ -566,11 +724,36 @@ impl RunOne<'_> {
             .args(["--provider", &self.model.provider])
             .arg("--project-root")
             .arg(project)
-            .current_dir(project)
+            .stdin(Stdio::null())
+            .stdout(open(&self.art.join("transcript.ndjson"))?)
+            .stderr(open(&self.art.join("stderr.log"))?);
+        self.environment(&mut cmd, project, config);
+        if !task.spec.turns.is_empty() {
+            // Tells a peer's wrapper to keep the session for `exec resume`.
+            cmd.env("KODA_EVAL_TURNS", (task.spec.turns.len() + 1).to_string());
+        }
+        if let Some(model) = &self.model.model {
+            cmd.args(["--model", model]);
+        }
+        cmd.args(self.args).args(arm);
+        if let Some(url) = &self.model.base_url {
+            cmd.args(["--base-url", url]);
+        }
+        self.settings(&mut cmd)?;
+        proc::run_with_limit(&mut cmd, Duration::from_secs(wall_secs))
+    }
+
+    /// What every koda process of the run starts with, the graded session
+    /// and the earlier ones alike: `folder` to work in, with its own build
+    /// directory, and the run's config directory and environment.
+    fn environment(&self, cmd: &mut Command, folder: &Path, config: &Path) {
+        cmd.current_dir(folder)
             // A fresh config dir: its own database (so no stored keys and
-            // no session history), no global memory, no user skills.
+            // no session history but the task's own earlier sessions), no
+            // global memory, no user skills.
             .env("XDG_CONFIG_HOME", config)
-            .env("CARGO_TARGET_DIR", target)
+            // In the folder, where every agent's sandbox can write it.
+            .env("CARGO_TARGET_DIR", project::target_dir(folder))
             // The run file, not the shell, picks the model and mode.
             .env_remove("KODA_PROVIDER")
             .env_remove("KODA_MODEL")
@@ -583,23 +766,14 @@ impl RunOne<'_> {
             // koda writes one only when `log_dir` asks (below).
             .env("RUST_LOG", "koda_core=debug,koda_cli=info")
             .envs(self.keys)
-            .envs(&self.model.env)
-            .stdin(Stdio::null())
-            .stdout(open(&self.art.join("transcript.ndjson"))?)
-            .stderr(open(&self.art.join("stderr.log"))?);
-        if !task.spec.turns.is_empty() {
-            // Tells a peer's wrapper to keep the session for `exec resume`.
-            cmd.env("KODA_EVAL_TURNS", (task.spec.turns.len() + 1).to_string());
-        }
-        if let Some(model) = &self.model.model {
-            cmd.args(["--model", model]);
-        }
-        cmd.args(self.args);
-        if let Some(url) = &self.model.base_url {
-            cmd.args(["--base-url", url]);
-        }
-        // Settings go as flags, not environment: koda reads its settings
-        // from flags and config.toml (lijunzh/koda, CF-3).
+            .envs(&self.model.env);
+    }
+
+    /// The settings every koda process of the run takes as flags, not
+    /// environment: koda reads its settings from flags and config.toml
+    /// (lijunzh/koda, CF-3).
+    fn settings(&self, cmd: &mut Command) -> Result<()> {
+        let task = self.task;
         if let Some(tokens) = task.spec.run.max_context_tokens.or(window_of(self.model)) {
             cmd.args(["--max-context-tokens", &tokens.to_string()]);
         }
@@ -612,7 +786,82 @@ impl RunOne<'_> {
             std::fs::write(&path, serde_json::to_string_pretty(&mcp)?)?;
             cmd.arg("--mcp-config").arg(&path);
         }
-        proc::run_with_limit(&mut cmd, Duration::from_secs(wall_secs))
+        Ok(())
+    }
+
+    /// Hold the task's earlier sessions, in order, each on a
+    /// `koda serve --stdio` of its own in the run's config directory, with
+    /// the run's model. Stops at the first that fails: the sessions after it
+    /// would start from a past that didn't happen.
+    fn earlier_sessions(&self, project: &Path, config: &Path) -> Result<EarlierSessions> {
+        let task = self.task;
+        for (name, from) in task.earlier_folders() {
+            project::materialize_folder(&from, &self.work.join(name))
+                .with_context(|| format!("earlier folder {name}"))?;
+        }
+        let mut all = EarlierSessions::default();
+        for (i, session) in task.spec.earlier.iter().enumerate() {
+            let n = i + 1;
+            let folder = match &session.folder {
+                Some(name) => self.work.join(name),
+                None => project.to_path_buf(),
+            };
+            let mut serve = Command::new(self.bin);
+            serve
+                .args(["serve", "--stdio", "--mode", &session.trust])
+                .arg("--project-root")
+                .arg(&folder)
+                .stderr(File::create(
+                    self.art.join(format!("earlier-{n}.stderr.log")),
+                )?);
+            self.environment(&mut serve, &folder, config);
+            self.settings(&mut serve)?;
+            let stream = self.art.join(format!("earlier-{n}.ndjson"));
+            let script = earlier::Script {
+                cwd: &folder,
+                provider: &self.model.provider,
+                model: self.model.model.as_deref(),
+                base_url: self.model.base_url.as_deref(),
+                prompts: std::iter::once(session.prompt.as_str())
+                    .chain(session.turns.iter().map(|t| t.prompt.as_str()))
+                    .collect(),
+                limit: Duration::from_secs(session.wall_secs),
+                stream: &stream,
+            };
+            let ended = earlier::run(&mut serve, &script)?;
+            all.wall_ms += ended.wall_ms;
+            all.usage.add(&ended.usage);
+            let failure = ended.failure.clone();
+            all.sessions.push(json!({
+                "n": n,
+                "folder": session.folder,
+                "trust": session.trust,
+                "wall_secs": session.wall_secs,
+                "outcome": ended,
+            }));
+            if let Some(why) = failure {
+                all.failure = Some(format!("earlier session {n} failed: {why}"));
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    /// What this row was measured under, so rows from different run files
+    /// compare.
+    fn config(&self) -> Value {
+        let task = self.task;
+        json!({
+            "engine": engine_of(self.model),
+            "window": task.spec.run.max_context_tokens.or(window_of(self.model)),
+            "wall_secs": self.wall_secs,
+            "trust": self.trust,
+            "jobs": self.jobs,
+            "memory": self.memory_label,
+            "past_sessions": self.past_sessions.map(PastSessions::label),
+            "cluster": task.spec.cluster,
+            "grade": task.spec.grade,
+        })
     }
 
     fn run(&self) -> Result<Value> {
@@ -627,9 +876,44 @@ impl RunOne<'_> {
         let target = project::target_dir(&project);
         project::seed_target(&shared, &target)?;
 
+        // What happened before the graded session, if the task says
+        // anything did. It has its own time limits and its own artifacts,
+        // and whatever it changed in the project is where the graded
+        // session starts.
+        let earlier = if task.spec.earlier.is_empty() {
+            None
+        } else {
+            let earlier = self.earlier_sessions(&project, &config)?;
+            // The earlier sessions' log lines aren't the graded session's.
+            keep_koda_log(&config, self.art, EARLIER_LOG, true);
+            if let Some(why) = &earlier.failure {
+                // Nothing to grade: the graded session would start from a
+                // past the task didn't describe. Not the model failing the
+                // task, and the failure says so.
+                keep_koda_db(&config, self.art);
+                return Ok(json!({
+                    "task": task.id(),
+                    "variant": self.variant,
+                    "model": self.model.name,
+                    "repeat": self.repeat,
+                    "pass": false,
+                    "failure": why,
+                    "config": self.config(),
+                    "agent": { "exit": null, "timed_out": false, "wall_ms": 0 },
+                    "earlier": earlier,
+                }));
+            }
+            project::absorb_into_start(&project)?;
+            Some(earlier)
+        };
+        let arm = match self.past_sessions {
+            Some(arm) => arm.apply(&config)?,
+            None => Vec::new(),
+        };
+
         let transcript_path = self.art.join("transcript.ndjson");
         let first = [OsStr::new("exec"), OsStr::new(&task.spec.prompt)];
-        let mut agent = self.turn(&first, &project, &config, &target, self.wall_secs, false)?;
+        let mut agent = self.turn(&first, &project, &config, &arm, self.wall_secs, false)?;
         // A multi-turn task: each follow-up resumes the session the first
         // turn opened, until a turn fails or the time is spent. The wall
         // limit covers every turn together.
@@ -656,13 +940,13 @@ impl RunOne<'_> {
                 OsStr::new(id),
                 OsStr::new(&turn.prompt),
             ];
-            agent = self.turn(&args, &project, &config, &target, left, true)?;
+            agent = self.turn(&args, &project, &config, &arm, left, true)?;
             elapsed += agent.elapsed;
         }
         agent.elapsed = elapsed;
         // koda's own log says why a turn failed ("LLM inference failed" on
         // stderr doesn't). Keep it with the run's other evidence.
-        keep_koda_log(&config, self.art);
+        keep_koda_log(&config, self.art, "koda.log", false);
         keep_koda_db(&config, self.art);
 
         // Koda's stream is read once, here; grading and regrading use the
@@ -691,39 +975,68 @@ impl RunOne<'_> {
         }
 
         let (pass, failure) = verdict(&check, &transcript, agent.exit, agent.timed_out);
+        let earlier_ids: Vec<&str> = earlier
+            .iter()
+            .flat_map(|e| &e.sessions)
+            .filter_map(|s| s["outcome"]["session_id"].as_str())
+            .collect();
 
-        Ok(json!({
+        let mut row = json!({
             "task": task.id(),
             "variant": self.variant,
             "model": self.model.name,
             "repeat": self.repeat,
             "pass": pass,
             "failure": failure,
-            // What this row was measured under, so rows from different
-            // run files compare.
-            "config": {
-                "engine": engine_of(self.model),
-                "window": task.spec.run.max_context_tokens.or(window_of(self.model)),
-                "wall_secs": self.wall_secs,
-                "trust": self.trust,
-                "jobs": self.jobs,
-                "memory": self.memory_label,
-                "cluster": task.spec.cluster,
-                "grade": task.spec.grade,
-            },
+            "config": self.config(),
+            // The graded session alone, as `summary` and `behaviour` are:
+            // a task's earlier sessions are under `earlier`.
             "agent": {
                 "exit": agent.exit,
                 "timed_out": agent.timed_out,
                 "wall_ms": agent.elapsed.as_millis() as u64,
             },
             "behaviour": self.behaviour(&transcript, &agent),
-            "summary": transcript.summary.clone().or_else(|| summary_from_db(self.art)),
+            "summary": transcript.summary.clone().or_else(|| summary_from_db(self.art, &earlier_ids)),
             "events": transcript.counts,
             "diff": diff,
             "check": check,
-        }))
+        });
+        if let Some(earlier) = &earlier {
+            row["earlier"] = json!(earlier);
+        }
+        // Koda's deny list keeps a tool from being offered, but a call by
+        // name still runs. A no-access run that reached past sessions
+        // anyway measured the other arm.
+        let reached = transcript.past_session_calls();
+        if self.past_sessions == Some(PastSessions::NoAccess) && reached > 0 {
+            row["pass"] = Value::Null;
+            row["harness_error"] = json!(format!(
+                "not a no-access run: the model called SearchSessions or ReadSession \
+                 {reached} time(s) though neither was offered"
+            ));
+        }
+        Ok(row)
     }
 }
+
+/// A run's earlier sessions, as its row's `earlier` records them: apart
+/// from the graded session's time and tokens, which the row's own totals
+/// stay.
+#[derive(Debug, Default, serde::Serialize)]
+struct EarlierSessions {
+    /// Each session held, in order, with how it went (`earlier::Ended`).
+    sessions: Vec<Value>,
+    /// Their wall time, added up.
+    wall_ms: u64,
+    /// Their tokens and model calls, added up.
+    usage: earlier::Usage,
+    /// Set when one failed; the run wasn't graded.
+    failure: Option<String>,
+}
+
+/// Where the earlier sessions' part of koda's log goes.
+const EARLIER_LOG: &str = "earlier.koda.log";
 
 impl RunOne<'_> {
     /// The event stream's signals plus koda's log's. A log with nothing to
@@ -827,26 +1140,32 @@ fn ask_for_log_file(config: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copy koda's log file from the run's config dir into `art/koda.log`:
+/// Copy koda's log file from the run's config dir into `art/<name>`:
 /// `koda.log`, or the `koda-<pid>.log` files a koda from before its log
-/// database wrote. Best effort: a missing log is not an error.
-fn keep_koda_log(config: &Path, art: &Path) {
+/// database wrote. With `take`, the log is removed from the config dir, so
+/// what koda logs next starts a new file: the earlier sessions' lines stay
+/// out of the graded session's signals. Best effort: a missing log is not
+/// an error.
+fn keep_koda_log(config: &Path, art: &Path, name: &str, take: bool) {
     let logs = koda_log_dir(config);
     let Ok(entries) = std::fs::read_dir(&logs) else {
         return;
     };
     let mut out = Vec::new();
     for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if (name == "koda.log" || (name.starts_with("koda-") && name.ends_with(".log")))
+        let file = entry.file_name();
+        let file = file.to_string_lossy();
+        if (file == "koda.log" || (file.starts_with("koda-") && file.ends_with(".log")))
             && let Ok(bytes) = std::fs::read(entry.path())
         {
             out.extend_from_slice(&bytes);
+            if take {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
     if !out.is_empty() {
-        let _ = std::fs::write(art.join("koda.log"), out);
+        let _ = std::fs::write(art.join(name), out);
     }
 }
 
@@ -866,20 +1185,29 @@ fn keep_koda_db(config: &Path, art: &Path) {
 }
 
 /// A stand-in summary for a run killed before it wrote its own, with the
-/// usage koda stored. The run's config dir is fresh, so every row is this run's.
-fn summary_from_db(art: &Path) -> Option<Value> {
+/// usage koda stored. The run's config dir is fresh, so every row is this
+/// run's, but for the task's `earlier` sessions, which are left out by id.
+fn summary_from_db(art: &Path, earlier: &[&str]) -> Option<Value> {
     let conn = rusqlite::Connection::open_with_flags(
         art.join("koda.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
     )
     .ok()?;
+    let not_earlier = if earlier.is_empty() {
+        String::new()
+    } else {
+        let marks = vec!["?"; earlier.len()].join(", ");
+        format!(" AND session_id NOT IN ({marks})")
+    };
     conn.query_row(
-        "SELECT COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
-                COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_creation_tokens), 0),
-                COALESCE(SUM(thinking_tokens), 0), COUNT(*)
-         FROM messages
-         WHERE prompt_tokens IS NOT NULL OR completion_tokens IS NOT NULL",
-        [],
+        &format!(
+            "SELECT COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
+                    COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_creation_tokens), 0),
+                    COALESCE(SUM(thinking_tokens), 0), COUNT(*)
+             FROM messages
+             WHERE (prompt_tokens IS NOT NULL OR completion_tokens IS NOT NULL){not_earlier}"
+        ),
+        rusqlite::params_from_iter(earlier),
         |row| {
             Ok(json!({
                 "usage_source": "database",
@@ -915,8 +1243,23 @@ fn describe(row: &Value) -> String {
     } else {
         ""
     };
+    let earlier = match row["earlier"]["wall_ms"].as_u64() {
+        Some(ms) => {
+            let usage = &row["earlier"]["usage"];
+            let tokens = usage["prompt_tokens"].as_u64().unwrap_or(0)
+                + usage["completion_tokens"].as_u64().unwrap_or(0);
+            let sessions = row["earlier"]["sessions"].as_array().map_or(0, Vec::len);
+            let secs = ms / 1000;
+            format!(
+                ", after {sessions} earlier session(s) ({}m{:02}s, {tokens} tokens)",
+                secs / 60,
+                secs % 60
+            )
+        }
+        None => String::new(),
+    };
     format!(
-        "{outcome}  {}m{:02}s  {tokens} tokens{timed_out}",
+        "{outcome}  {}m{:02}s  {tokens} tokens{timed_out}{earlier}",
         secs / 60,
         secs % 60
     )
@@ -951,9 +1294,21 @@ mod tests {
         std::fs::write(logs.join("koda.log"), "model call purpose=\"turn\"\n").unwrap();
         let art = dir.path().join("art");
         std::fs::create_dir_all(&art).unwrap();
-        keep_koda_log(&config, &art);
+        keep_koda_log(&config, &art, "koda.log", false);
         let kept = std::fs::read_to_string(art.join("koda.log")).unwrap();
         assert!(kept.contains("model call"));
+
+        // The earlier sessions' part is taken out, so the graded session's
+        // log starts empty.
+        keep_koda_log(&config, &art, EARLIER_LOG, true);
+        assert!(art.join(EARLIER_LOG).is_file());
+        assert!(!logs.join("koda.log").exists());
+        std::fs::write(logs.join("koda.log"), "graded\n").unwrap();
+        keep_koda_log(&config, &art, "koda.log", false);
+        assert_eq!(
+            std::fs::read_to_string(art.join("koda.log")).unwrap(),
+            "graded\n"
+        );
     }
 
     fn model(provider: &str, base_url: Option<&str>, engine: Option<&str>) -> Model {
@@ -1156,6 +1511,155 @@ provider = "anthropic"
     }
 
     #[test]
+    fn a_variant_names_its_past_sessions_arm() {
+        let parse = |extra: &str| {
+            toml::from_str::<RunFile>(&format!(
+                "name = \"x\"\n[[variants]]\nname = \"v\"\nbin = \"koda\"\n{extra}\n\
+                 [[models]]\nname = \"m\"\nprovider = \"llama-cpp\"\n"
+            ))
+        };
+        let arm = |extra: &str| parse(extra).unwrap().variants[0].past_sessions;
+        assert_eq!(arm(""), PastSessions::Search);
+        assert_eq!(arm("past_sessions = \"search\""), PastSessions::Search);
+        assert_eq!(arm("past_sessions = \"none\""), PastSessions::NoAccess);
+        assert!(parse("past_sessions = \"memory\"").is_err());
+        assert_eq!(
+            (PastSessions::Search.label(), PastSessions::NoAccess.label()),
+            ("search", "none")
+        );
+    }
+
+    /// `search` changes nothing. `none` runs the graded session as an agent
+    /// file in the run's config directory: koda's default agent with the two
+    /// tools denied.
+    #[test]
+    fn the_no_access_arm_is_an_agent_file_with_a_deny_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        assert!(PastSessions::Search.apply(&config).unwrap().is_empty());
+        assert!(!config.exists());
+
+        let flags = PastSessions::NoAccess.apply(&config).unwrap();
+        assert_eq!(flags, ["--agent", "plain-default"]);
+        let file = config.join("koda/agents/plain-default.json");
+        let agent: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(
+            agent["disallowed_tools"],
+            json!(["SearchSessions", "ReadSession"])
+        );
+        assert_eq!(agent["allowed_tools"], json!([]));
+        assert_eq!(agent["trust"], "auto");
+        assert!(
+            agent["system_prompt"]
+                .as_str()
+                .is_some_and(|p| !p.is_empty())
+        );
+    }
+
+    fn built(version: &str, past_sessions: PastSessions, args: &[&str]) -> Built {
+        Built {
+            name: "v".into(),
+            bin: PathBuf::from("/bin/agent"),
+            version: version.into(),
+            git_ref: None,
+            sha: None,
+            args: args.iter().map(|a| a.to_string()).collect(),
+            past_sessions,
+        }
+    }
+
+    /// A peer agent has no store for earlier sessions, so neither an arm
+    /// nor a task that starts with them runs on one.
+    #[test]
+    fn past_sessions_are_refused_where_they_cant_be_fair() {
+        let tmp = tempfile::tempdir().unwrap();
+        let task_dir = tmp.path().join("k");
+        for (rel, text) in [
+            ("fixture/src/lib.rs", ""),
+            ("solution/src/lib.rs", ""),
+            ("hidden/t.rs", ""),
+        ] {
+            let path = task_dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let toml = |earlier: &str| {
+            format!(
+                "id = \"k\"\nprompt = \"p\"\n[repo]\nfixture = \"fixture\"\nsolution = \"solution\"\n\
+                 [check]\nhidden = [{{ file = \"src/lib.rs\", test = \"hidden/t.rs\" }}]\n\
+                 command = \"true\"\n{earlier}"
+            )
+        };
+        std::fs::write(task_dir.join("task.toml"), toml("")).unwrap();
+        let plain = Task::load(&task_dir).unwrap();
+        std::fs::write(
+            task_dir.join("task.toml"),
+            toml("[[earlier]]\nprompt = \"note this\"\n"),
+        )
+        .unwrap();
+        let seeded = Task::load(&task_dir).unwrap();
+
+        let koda = built("koda 0.8.3", PastSessions::NoAccess, &[]);
+        let codex = built("codex-cli 0.63.0", PastSessions::Search, &[]);
+        assert!(koda.is_koda() && !codex.is_koda());
+        check_past_sessions(&[koda], &[&plain, &seeded]).unwrap();
+        check_past_sessions(std::slice::from_ref(&codex), &[&plain]).unwrap();
+
+        let err = check_past_sessions(&[codex], &[&plain, &seeded]).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("task k starts with earlier sessions") && err.contains("codex-cli"),
+            "{err}"
+        );
+        let err = check_past_sessions(
+            &[built("2.1.0 (Claude Code)", PastSessions::NoAccess, &[])],
+            &[&plain],
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("past_sessions is for koda variants"),
+            "{err:#}"
+        );
+        let err = check_past_sessions(
+            &[built(
+                "koda 0.8.3",
+                PastSessions::NoAccess,
+                &["--agent", "scout"],
+            )],
+            &[&plain],
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("can't name an agent"),
+            "{err:#}"
+        );
+    }
+
+    /// A killed run's stand-in usage is the graded session's: the task's
+    /// earlier sessions are in the same database, and are left out.
+    #[test]
+    fn a_killed_runs_usage_leaves_out_the_earlier_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join("koda.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE messages (
+                 session_id TEXT, prompt_tokens INTEGER, completion_tokens INTEGER,
+                 cache_read_tokens INTEGER, cache_creation_tokens INTEGER,
+                 thinking_tokens INTEGER);
+             INSERT INTO messages VALUES ('earlier-1', 9000, 40, 0, NULL, 0),
+                                         ('earlier-2', 9100, 50, 0, NULL, 0),
+                                         ('graded', 100, 10, 5, NULL, 2);",
+        )
+        .unwrap();
+        drop(conn);
+        let summary = summary_from_db(dir.path(), &["earlier-1", "earlier-2"]).unwrap();
+        assert_eq!(summary["usage"]["prompt_tokens"], 100);
+        assert_eq!(summary["usage"]["api_calls"], 1);
+        let all = summary_from_db(dir.path(), &[]).unwrap();
+        assert_eq!(all["usage"]["prompt_tokens"], 18_200);
+    }
+
+    #[test]
     fn duplicate_variant_names_are_rejected() {
         let run: RunFile = toml::from_str(
             r#"name = "x"
@@ -1195,7 +1699,7 @@ provider = "mock"
         std::fs::create_dir_all(&art).unwrap();
 
         keep_koda_db(&config, &art);
-        let summary = summary_from_db(&art).unwrap();
+        let summary = summary_from_db(&art, &[]).unwrap();
 
         assert_eq!(summary["usage_source"], "database");
         assert_eq!(summary["usage"]["prompt_tokens"], 300);
@@ -1207,12 +1711,12 @@ provider = "mock"
     #[test]
     fn a_run_with_no_database_gets_no_summary() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(summary_from_db(dir.path()).is_none());
+        assert!(summary_from_db(dir.path(), &[]).is_none());
     }
 
     #[test]
     fn describes_a_row() {
-        let row = json!({
+        let mut row = json!({
             "pass": false, "failure": "hidden tests failed",
             "agent": {"wall_ms": 125_000, "timed_out": false},
             "summary": {"usage": {"prompt_tokens": 1000, "completion_tokens": 200}},
@@ -1220,6 +1724,16 @@ provider = "mock"
         assert_eq!(
             describe(&row),
             "FAIL (hidden tests failed)  2m05s  1200 tokens"
+        );
+        // Earlier sessions are told apart from the graded session's totals.
+        row["earlier"] = json!({
+            "sessions": [{}, {}], "wall_ms": 61_000,
+            "usage": {"prompt_tokens": 18_000, "completion_tokens": 90},
+        });
+        assert_eq!(
+            describe(&row),
+            "FAIL (hidden tests failed)  2m05s  1200 tokens, \
+             after 2 earlier session(s) (1m01s, 18090 tokens)"
         );
     }
 }
