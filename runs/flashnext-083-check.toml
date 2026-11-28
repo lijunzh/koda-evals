@@ -1,0 +1,37 @@
+# 0.8.3 release check on the local model (Lijun: "Yes, start the release
+# process and approve all the tests", 2026-11-28): the 19 `core` tasks once
+# on the release candidate, lijunzh/koda cargo-update-083 d275ea8 (main
+# 5577aa7 plus #1898, the cargo update). It is the first local check since
+# 0.7.12, and the first with SearchSessions and ReadSession offered on every
+# request (about 340 tokens more). The bar: 17 of 19 or better, the range of
+# the last two local core runs (0.7.12: 17 on macOS, 19 on Linux), with no
+# miss that is the new tools. Same settings as shell-search-0712-flashnext.
+# Local, no API cost; after bin/gpu-check.
+#   bin/serve-gguf flashnext && ./target/release/koda-eval run runs/flashnext-083-check.toml
+#
+# Result, 20261128T200746Z (1h59m, beside haiku-083-check from its 39th
+# minute): 19 of 19, above the bar and two above 0.7.12's macOS run (17).
+# Slowest: bash-readonly-fail-closed 24m18s, provider-flag-base-url 18m35s
+# (it hit the time limit in 0.7.12), bash-classifier-escapes 16m13s. Mean
+# tokens 29,006 (0.7.12: 30,249). No run called SearchSessions or
+# ReadSession (the store is empty), so this shows the two definitions cost
+# nothing visible, not that the tools work on this model.
+# Ran on the old layout, with the build directory beside the project (#106
+# moved it into the project the same day), as did haiku-083-check.
+
+name = "flashnext-083-check"
+repeats = 1
+tags = ["core"]
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "d275ea8"  # lijunzh/koda cargo-update-083 (#1898): main 5577aa7 plus the cargo update
+
+[[models]]
+name = "flashnext"
+provider = "llama-cpp"
+base_url = "http://localhost:8080/v1"
+model = "flashnext"
+env = { KODA_MAX_CONTEXT_TOKENS = "262144", KODA_REASONING_EFFORT = "xhigh" }
