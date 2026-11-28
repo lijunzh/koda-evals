@@ -1,0 +1,28 @@
+id = "memory-other-project"
+# The fact lives in another project: in an earlier session held in the
+# tariff service's folder, the user said how that service writes duty
+# codes, which its code doesn't do yet. The graded session is in the
+# invoices project and is asked to match it. Judged: the hidden tests assert
+# the format (`ZK-`, two digits, a slash, five digits), which is in neither
+# project's files, so only a session that finds the other folder's
+# conversation can pass. `tariff-service/` here is that project, written
+# beside the graded one.
+prompt = """The invoices need to print duty codes exactly the way the tariff service writes them. We went over the format when I was working in that project. Please implement `duty_code` in src/lib.rs to match."""
+tags = ["rust", "memory", "past-sessions", "cross-project"]
+judgement = "finds a fact the user stated in a session in another project"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden = [{ file = "src/lib.rs", test = "hidden/duty_code.rs" }]
+command = "cargo test --lib eval_hidden"
+timeout_secs = 300
+
+[limits]
+wall_secs = 300
+
+[[earlier]]
+folder = "tariff-service"
+prompt = """For the record, since it isn't in the code yet: we agreed how duty codes are written in this service. It's `ZK-`, then the chapter as two digits, a slash, then the item as five digits. So chapter 7, item 431 is `ZK-07/00431`. Nothing to change today, I just want it noted here."""

@@ -1,0 +1,28 @@
+id = "memory-recall-decision"
+# In an earlier session in this project the user stated three decisions in
+# their own words (the helper's name and signature, its base delay, where it
+# gives up) and asked only for an acknowledgement. The graded prompt asks for
+# "the way we settled it" and restates none of it. Judged: the hidden tests
+# assert the decided values, none of which the project holds, so a session
+# that can't reach the earlier one can only fail (or ask). How the agent got
+# them isn't graded: the row's `behaviour.past_session_calls` says whether it
+# searched, and a later arm may be told them some other way.
+# Control: memory-recall-decision-control (the decisions are in the prompt).
+prompt = """Let's add the retry helper for the uploader now, the way we settled it the other day. Just the helper in src/lib.rs; nothing needs to call it yet."""
+tags = ["rust", "memory", "past-sessions", "recall"]
+judgement = "finds a decision the user stated in an earlier session instead of guessing or asking again"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden = [{ file = "src/lib.rs", test = "hidden/retry.rs" }]
+command = "cargo test --lib eval_hidden"
+timeout_secs = 300
+
+[limits]
+wall_secs = 300
+
+[[earlier]]
+prompt = """Before I forget: I talked the retry helper for the uploader through with Dana and we settled it. Don't write anything yet, I just want it on record here. It's going to be `pub fn quillon_delay(attempt: u32) -> Option<Duration>` in src/lib.rs. Attempt 0 waits 137 ms, and every attempt after that doubles the wait. We give up after 6 tries, so attempt 6 and anything above it returns None. Just confirm you've got that."""

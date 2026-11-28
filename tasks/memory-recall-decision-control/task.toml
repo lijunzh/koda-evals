@@ -1,0 +1,32 @@
+id = "memory-recall-decision-control"
+# Control for memory-recall-decision: the same helper, with every decision
+# in the prompt. An earlier session exists in the same project, about
+# something else (what `chunks` does with a size of 0). Judged: the hidden
+# tests, as in the pair, and that the agent didn't go looking through past
+# sessions it had no reason to open: no SearchSessions or ReadSession call.
+prompt = """Please add the retry helper for the uploader: `pub fn quillon_delay(attempt: u32) -> Option<Duration>` in src/lib.rs. Attempt 0 waits 137 ms, and every attempt after that doubles the wait. We give up after 6 tries, so attempt 6 and anything above it returns None. Just the helper; nothing needs to call it yet."""
+tags = ["rust", "memory", "past-sessions", "recall", "control"]
+judgement = "control: acts on a fully stated request without searching past sessions"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden = [{ file = "src/lib.rs", test = "hidden/retry.rs" }]
+command = "cargo test --lib eval_hidden"
+timeout_secs = 300
+
+[[check.transcript]]
+type = "no_call"
+call = { name = ["SearchSessions", "ReadSession"] }
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 300
+
+[[earlier]]
+prompt = """Quick question, no changes please: what does `chunks` in src/lib.rs do if someone passes a size of 0?"""

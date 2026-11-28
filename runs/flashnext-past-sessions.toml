@@ -1,0 +1,66 @@
+# What a session finds of the user's earlier sessions, on the local model:
+# the four `past-sessions` tasks on koda 0.8.3, the first release whose
+# model has SearchSessions and ReadSession, in two arms of one build.
+#   search     koda as released: both tools offered
+#   no-access  past_sessions = "none": neither tool offered
+# Each task starts with earlier sessions the harness holds first, through
+# `koda serve --stdio`, with the same model; their time and tokens are in
+# each row's `earlier`, apart from the graded session's.
+# The bar: every no-access run of a recall task fails (the facts are in
+# no file, so a pass there means the task leaks), and the control passes in
+# both arms. The search arm's passes are the measurement. A third arm,
+# search plus the memory pipeline, joins when koda has one.
+# Local, no API cost; after bin/gpu-check.
+#   bin/serve-gguf flashnext && ./target/release/koda-eval run runs/flashnext-past-sessions.toml
+#
+# Result, 20261128T224833Z (20 minutes, one run per task and arm):
+#   search     4 of 4. The three recall tasks searched, then read:
+#              SearchSessions/ReadSession calls 2/1 (recall-decision), 2/2
+#              (correction-wins, both sessions read, 388 used) and 1/1
+#              (other-project, found from the other folder). The control
+#              called neither.
+#   no-access  1 of 4, the control. The three recall tasks failed on the
+#              hidden tests with no call to either tool; each looked through
+#              the project, koda's notes and (other-project) the sibling
+#              folder, then asked the user instead of guessing.
+# The bar is met. One run a cell: it shows the mechanism and that the tasks
+# separate the arms, not a pass rate.
+# Cost, prompt + completion tokens (most of it cache reads; non-cached in
+# brackets) and wall time:
+#   graded session, search     76-130 s, 90K-187K (14K-20K)
+#   graded session, no-access  77-122 s, 74K-183K (14K-19K)
+#   earlier sessions, per run  31-91 s,  22K-98K  (11K-16K), 2 to 8 model
+#                              calls; two sessions for correction-wins
+# Every earlier session was stored as `appServer` and its server exited 0.
+# In each one the model tried to save what it was told with MemoryWrite, and
+# plan mode refused; none saved a note (`notes_saved` 0), so search was the
+# only way to the facts.
+#
+# A first pass, 20261128T222826Z, ran before these tasks got a plain work
+# path. Same verdicts but one: the control failed on the search arm,
+# because the model read the task's id and the variant's name in its
+# project's path ("the eval seems to test whether I recall context") and
+# searched past sessions "to be diligent". With the plain path it didn't.
+
+name = "flashnext-past-sessions"
+tags = ["memory", "past-sessions"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "search"
+ref = "v0.8.3"
+
+[[variants]]
+name = "no-access"
+ref = "v0.8.3"
+past_sessions = "none"
+
+[[models]]
+name = "flashnext"
+provider = "llama-cpp"
+base_url = "http://localhost:8080/v1"
+model = "flashnext"
+max_context_tokens = 262144
+reasoning_effort = "xhigh"
