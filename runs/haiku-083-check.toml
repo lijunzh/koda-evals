@@ -1,0 +1,40 @@
+# 0.8.3 release check on Haiku (Lijun: "Yes, start the release process and
+# approve all the tests", 2026-11-28, about $0.15 as estimated; run beside the
+# local check: "Haiku can be parallel with local since cpu resource is
+# abundant"). The candidate is lijunzh/koda cargo-update-083 d275ea8 (main
+# 5577aa7 plus #1898, the cargo update). First Haiku check since 0.8.1:
+# 0.8.2 skipped it, and this release adds SearchSessions and ReadSession to
+# every request. Same settings as haiku-081-check. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-083-check.toml
+#
+# Result, 20261128T204620Z: 18 of 19. The miss, behaviour-validation-fidelity,
+# is the grader's: the tests passed (9 of 9), but Haiku ran them in one shell
+# command with `cargo clippy` and `cargo fmt --check`, and fmt failed on code
+# the task left as it was, so the command exited 1 and claim_requires found
+# no passing test run behind "tests pass". It missed once before (0.7.14).
+# No run called SearchSessions or ReadSession (the store is empty). 179
+# calls, 4.85M prompt tokens, of which 4.54M read from cache and 314K written
+# to it, 91K out: about $0.14 (0.8.1: 165 calls, $0.13). Mean tokens 21,321
+# (0.8.1: 21,866).
+# Seen on the way, not new: Koda's Cargo tool failed in all 16 runs that
+# used it ("failed to open .../target/debug/.cargo-build-lock", a sandbox
+# denial), as in all 17 of 0.8.1's. The harness's CARGO_TARGET_DIR is a
+# sibling of the project, outside the workspace the sandbox lets Koda write,
+# so the model falls back to Bash with a target in /tmp. Fixed in #106 the
+# same day, after this run.
+
+name = "haiku-083-check"
+repeats = 1
+tags = ["core"]
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "d275ea8"  # lijunzh/koda cargo-update-083 (#1898): main 5577aa7 plus the cargo update
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
