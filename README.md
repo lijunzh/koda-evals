@@ -609,8 +609,15 @@ What differs from a koda run (the wrapper's header has the detail):
   koda's kernel sandbox. A task's `agents_dir` is in the project's start
   commit.
 - **Own build dir, shared dependencies:** `CARGO_TARGET_DIR` is a
-  copy-on-write clone of `~/.cache/koda-eval/target/<task>`, inside the
-  run's work directory. Every project file gets a new mtime, so cargo compiles
+  copy-on-write clone of `~/.cache/koda-eval/target/<task>`, at `target/` in
+  the project, where cargo puts it by default. Every agent's sandbox can write
+  there, and `.git/info/exclude` keeps it out of the diff, `git status` and the
+  agents' file tools. (Until 2026-11-28 it was beside the project: koda's
+  sandbox refused cargo's build lock there, so koda's Cargo tool failed in
+  every run that used it and the model fell back to `cargo` in Bash with a
+  target in `/tmp`, while the peers' wrappers had it as an extra writable
+  root. Runs from before compare with that in mind.) Every project file gets a
+  new mtime, so cargo compiles
   the project's own packages and reuses only compiled dependencies. No run
   sees a solved stage's build or another run's. Only `verify` writes the
   shared cache, except that a task's first run leaves its target there if
