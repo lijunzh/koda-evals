@@ -9,8 +9,9 @@ The harness calls `<bin> --version`, then
 with the project directory as cwd. Everything but the prompt, mode, model and
 base URL is koda-specific and ignored. Codex runs `codex exec --oss` against
 LM Studio. It's in its workspace-write sandbox with approvals off, like koda's
-`--mode auto`. The harness points CARGO_TARGET_DIR outside the project, so that
-directory and ~/.cargo are added as writable roots for the build.
+`--mode auto`. ~/.cargo, and CARGO_TARGET_DIR when the harness sets one, are
+added as writable roots for the build (the harness's is in the project now, so
+that one is already writable).
 
 **Same start as koda.** Each run gets a fresh home: CODEX_HOME goes under the
 run's own XDG_CONFIG_HOME, so nothing from ~/.codex reaches it, no config,

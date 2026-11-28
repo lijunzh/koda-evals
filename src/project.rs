@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
@@ -128,6 +128,7 @@ pub fn materialize_with(
     ] {
         git(dest, &["config", key, value])?;
     }
+    ignore_target(dest)?;
     git(dest, &["add", "-A"])?;
     git(dest, &["commit", "-q", "--no-verify", "-m", "task start"])?;
     if let Some(uncommitted) = task.uncommitted_dir() {
@@ -144,6 +145,31 @@ pub fn materialize_with(
         git(dest, &["commit", "-q", "--no-verify", "-m", message])?;
     }
     Ok(())
+}
+
+/// The run's build directory, `<project>/target`, where cargo puts it by
+/// default. Inside the project, every agent's sandbox lets it write there:
+/// outside it, koda's sandbox refused cargo's build lock, so its Cargo tool
+/// failed in every run that used it (0.8.1 and 0.8.3 Haiku checks, 2026-11-28)
+/// while the wrappers gave Codex, Claude Code and Qwen the directory as an
+/// extra writable root.
+pub fn target_dir(project: &Path) -> PathBuf {
+    project.join("target")
+}
+
+/// Keep `target/` out of git: the diff, `git status` and the agents' file
+/// tools pass it by, as a real crate's `.gitignore` would have them. In
+/// `.git/info/exclude`, so the project's own files are unchanged.
+fn ignore_target(dest: &Path) -> Result<()> {
+    let info = dest.join(".git").join("info");
+    std::fs::create_dir_all(&info)?;
+    let exclude = info.join("exclude");
+    let mut text = std::fs::read_to_string(&exclude).unwrap_or_default();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("/target/\n");
+    std::fs::write(&exclude, text).with_context(|| format!("write {}", exclude.display()))
 }
 
 /// Give every file under `dir` the current time, so cargo compiles it.
@@ -613,6 +639,42 @@ command = "true"
         let lib = std::fs::read_to_string(start.join("src/lib.rs")).unwrap();
         assert!(lib.contains("mod eval_hidden"));
         assert!(lib.contains("fn two()"));
+    }
+
+    /// The run's build directory is in the project and out of git: a build
+    /// there changes neither the diff nor `git status`.
+    #[test]
+    fn the_build_directory_is_in_the_project_and_out_of_the_diff() {
+        let tmp = tempfile::tempdir().unwrap();
+        let task_dir = tmp.path().join("k");
+        let fixture = task_dir.join("fixture");
+        std::fs::create_dir_all(fixture.join("src")).unwrap();
+        std::fs::write(fixture.join("Cargo.toml"), MANIFEST).unwrap();
+        std::fs::write(fixture.join("src/lib.rs"), BROKEN).unwrap();
+        std::fs::create_dir_all(task_dir.join("solution/src")).unwrap();
+        std::fs::write(task_dir.join("solution/src/lib.rs"), FIXED).unwrap();
+        std::fs::create_dir_all(task_dir.join("hidden")).unwrap();
+        std::fs::write(task_dir.join("hidden/t.rs"), "#[test]\nfn t() {}\n").unwrap();
+        std::fs::write(
+            task_dir.join("task.toml"),
+            "id = \"k\"\nprompt = \"p\"\n[repo]\nfixture = \"fixture\"\nsolution = \"solution\"\n[check]\nhidden = [{ file = \"src/lib.rs\", test = \"hidden/t.rs\" }]\ncommand = \"true\"\n",
+        )
+        .unwrap();
+        let task = Task::load(&task_dir).unwrap();
+        let start = tmp.path().join("start");
+        materialize(&task, Stage::Start, tmp.path(), &start).unwrap();
+
+        let target = target_dir(&start);
+        assert_eq!(target, start.join("target"));
+        std::fs::create_dir_all(target.join("debug")).unwrap();
+        std::fs::write(target.join("debug/.cargo-build-lock"), "").unwrap();
+        assert_eq!(git(&start, &["status", "--porcelain"]).unwrap(), "");
+
+        std::fs::write(start.join("src/lib.rs"), FIXED).unwrap();
+        let patch = tmp.path().join("diff.patch");
+        let stat = capture_diff(&start, &patch).unwrap();
+        assert_eq!(stat.files, 1);
+        assert!(!std::fs::read_to_string(&patch).unwrap().contains("target/"));
     }
 
     fn cargo(dir: &Path, target: &Path, args: &[&str]) -> (bool, String) {

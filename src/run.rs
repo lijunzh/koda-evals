@@ -622,9 +622,10 @@ impl RunOne<'_> {
         std::fs::create_dir_all(&config)?;
         ask_for_log_file(&config)?;
         let shared = util::cache_dir().join("target").join(task.id());
-        let target = self.work.join("target");
-        project::seed_target(&shared, &target)?;
         project::materialize_with(task, Stage::Start, self.koda_repo, &project, self.memory)?;
+        // In the project, where every agent's sandbox can write it.
+        let target = project::target_dir(&project);
+        project::seed_target(&shared, &target)?;
 
         let transcript_path = self.art.join("transcript.ndjson");
         let first = [OsStr::new("exec"), OsStr::new(&task.spec.prompt)];
