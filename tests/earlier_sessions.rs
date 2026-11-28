@@ -351,19 +351,31 @@ env = {{ STAND_IN = "hangs" }}
     );
     assert_eq!(std::fs::read_dir(shared.join("debug")).unwrap().count(), 1);
     // The agent reads its project's path, so nothing in it names the run,
-    // the task or the arm; the row says which directory was the run's.
-    let work = found["work"].as_str().unwrap();
-    let seen_from = said[1]["cwd"].as_str().unwrap();
+    // the task or the arm; and it looks at the folders beside its own, so
+    // they can't be listed. The row says which folder was the run's.
+    let work = Path::new(found["work"].as_str().unwrap());
     assert!(
-        seen_from.starts_with(work) || seen_from.contains(&work[1..]),
-        "{seen_from} {work}"
+        said[1]["cwd"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("{}/project", work.display())),
+        "{seen:#}"
     );
-    let below_cache = work.split("/koda-eval/work/").nth(1).unwrap();
+    let apart = root.join("cache/koda-eval/work/apart");
+    assert_eq!(work.parent(), Some(apart.as_path()));
+    let name = work.file_name().unwrap().to_str().unwrap();
     assert!(
-        !below_cache.contains("seeded") && !below_cache.contains("search"),
-        "{work}"
+        name.len() == 32 && name.chars().all(|c| c.is_ascii_hexdigit()),
+        "{name}"
     );
-    assert!(row("no-access", "finds")["work"].as_str().unwrap() != work);
+    assert_ne!(row("no-access", "finds")["work"], found["work"]);
+    let mode = std::fs::metadata(&apart).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o300, "{mode:o}");
+    // Root lists any folder, whatever its mode.
+    // SAFETY: `geteuid` takes nothing and touches no memory.
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(std::fs::read_dir(&apart).is_err());
+    }
 
     // The no-access arm had the same earlier sessions and couldn't reach
     // them: it fails as the model's failure, on the hidden tests.
@@ -437,6 +449,9 @@ env = {{ STAND_IN = "hangs" }}
         "{}",
         text(&regraded.stdout)
     );
+
+    // Listable again, so the temporary directory can be removed.
+    std::fs::set_permissions(&apart, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[test]

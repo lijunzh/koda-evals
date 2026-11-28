@@ -867,6 +867,38 @@ impl Task {
         self.spec.run.agents_dir.as_ref().map(|d| self.dir.join(d))
     }
 
+    /// Whether a run of this task is kept apart from everything that says
+    /// what the task is, or holds its answer: a task with earlier sessions,
+    /// whose point is what the agent goes looking for, and where a fact it
+    /// can find lying around spoils the measurement. An agent does look.
+    /// Such a task differs from others in three ways, each from something a
+    /// local model did on 2026-11-28.
+    ///
+    /// Its run works in `work/apart/<random>`, not in
+    /// `work/<run>-<time>/<task>.<variant>.<model>.r<n>`. Handed the control
+    /// task, the model found "the task name mentions
+    /// memory-recall-decision-control" and "the session name is ….search" in
+    /// its project's path, concluded "the eval seems to test whether I
+    /// recall context", and searched past sessions "to be diligent", which
+    /// is what the control fails. And a no-access run went up from its
+    /// project, listed the runs beside it and searched one for the fact it
+    /// lacked; `work/apart` can't be listed (`run::apart_root`).
+    ///
+    /// Its build directory starts empty, and its run leaves nothing in the
+    /// task's shared cache. That cache is what `verify` built, the solved
+    /// stage's test binary included, and `strings` on that binary gives the
+    /// hidden tests' values. A no-access run looked under `target/` for
+    /// hints.
+    ///
+    /// `verify` removes what it built, for the same reason.
+    ///
+    /// A fixture with no dependencies compiles in a second; a task on a koda
+    /// checkout would pay a full build in every run. Other tasks keep the
+    /// path and the cache their earlier rows were measured under.
+    pub fn kept_apart(&self) -> bool {
+        !self.spec.earlier.is_empty()
+    }
+
     /// The other projects the earlier sessions ran in: each `folder` once,
     /// by name, with the task directory it is copied from.
     pub fn earlier_folders(&self) -> Vec<(&str, PathBuf)> {

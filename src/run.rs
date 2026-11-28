@@ -414,11 +414,6 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
     let work_root = util::cache_dir()
         .join("work")
         .join(format!("{}-{stamp}", run.name));
-    // Where a task with earlier sessions works: a path that names neither
-    // the run, the task nor the variant (see `kept_apart`).
-    let plain_root = util::cache_dir()
-        .join("work")
-        .join(format!("{stamp}-{}", std::process::id()));
     let mut results = File::create(out.join("results.jsonl"))?;
 
     // Every run, in the order a sequential pass would take them.
@@ -430,8 +425,8 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
                     let slot = format!("{}.{}.r{repeat}", variant.name, model.name);
                     let art = out.join(task.id()).join(&slot);
                     std::fs::create_dir_all(&art)?;
-                    let work = if kept_apart(task) {
-                        plain_root.join(format!("{:03}", jobs.len() + 1))
+                    let work = if task.kept_apart() {
+                        apart_root()?.join(unguessable())
                     } else {
                         work_root.join(format!("{}.{slot}", task.id()))
                     };
@@ -459,7 +454,7 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
 
     let mut finish = |job: &Job, mut row: Value| -> Result<()> {
         row["artifacts"] = json!(job.art.strip_prefix(&out).unwrap_or(&job.art));
-        if kept_apart(job.task) {
+        if job.task.kept_apart() {
             // Its name says nothing, so the row says which run's it was:
             // where `--keep-work` left the project.
             row["work"] = json!(job.work);
@@ -547,32 +542,33 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
     Ok(out)
 }
 
-/// Whether a run of `task` is kept apart from everything that says what
-/// the task is: a task with earlier sessions, whose point is what the agent
-/// goes looking for and where a fact it can find lying around spoils the
-/// measurement. Such a run differs from others in two ways.
-///
-/// Its work directory has a plain name. An agent sees its project's path
-/// in every tool call, and reads it: on 2026-11-28 a local model handed a
-/// control task found "the task name mentions
-/// memory-recall-decision-control" and "the session name is ….search" in
-/// its path, concluded "the eval seems to test whether I recall context",
-/// and searched past sessions "to be diligent", which is what the control
-/// fails. So it gets `work/<time>-<pid>/<n>` in place of
-/// `work/<run>-<time>/<task>.<variant>.<model>.r<n>`.
-///
-/// Its build directory starts empty. The task's shared cache is what
-/// `verify` built, the solved stage's test binary included, and that
-/// binary holds the hidden tests' strings: the very values the task says
-/// are in no file. The same run looked under `target/` for hints. So
-/// nothing is cloned in, and nothing is left for the next run. A small
-/// fixture compiles in a second; a task on a koda checkout would pay a
-/// full build each run.
-///
-/// Other tasks keep the path and the cache their earlier rows were
-/// measured under.
-fn kept_apart(task: &Task) -> bool {
-    !task.spec.earlier.is_empty()
+/// The folder the runs of kept-apart tasks work in
+/// ([`Task::kept_apart`]): `work/apart`, which its owner can enter and add
+/// to but not list. An agent can go from its project to the folders around
+/// it, and does: on 2026-11-28 a no-access run listed `work/`, went into the
+/// run before it and searched there for the fact it lacked. With runs side
+/// by side (`--jobs`, `--keep-work`, a run that crashed) it would have found
+/// the other arm's answer. Here a run can still reach its own folder, whose
+/// path it knows, and no other: their names can't be listed or guessed.
+fn apart_root() -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = util::cache_dir().join("work").join("apart");
+    std::fs::create_dir_all(&root)?;
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o300))
+        .with_context(|| format!("make {} unlistable", root.display()))?;
+    Ok(root)
+}
+
+/// A name nobody can guess, for a folder in [`apart_root`]: 128 bits from
+/// the standard library's randomly keyed hasher.
+fn unguessable() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let word = || {
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    };
+    format!("{:016x}{:016x}", word(), word())
 }
 
 /// One task × variant × model × repeat, with its directories decided.
@@ -888,7 +884,7 @@ impl RunOne<'_> {
         project::materialize_with(task, Stage::Start, self.koda_repo, &project, self.memory)?;
         // In the project, where every agent's sandbox can write it.
         let target = project::target_dir(&project);
-        if !kept_apart(task) {
+        if !task.kept_apart() {
             project::seed_target(&shared, &target)?;
         }
 
@@ -985,7 +981,7 @@ impl RunOne<'_> {
 
         // A task nobody verified starts cold; its first finished run leaves
         // the compiled dependencies for the others.
-        if !shared.exists() && !kept_apart(task) {
+        if !shared.exists() && !task.kept_apart() {
             std::fs::create_dir_all(shared.parent().context("target cache dir")?)?;
             let _ = std::fs::rename(&target, &shared);
         }

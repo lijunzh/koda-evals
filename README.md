@@ -234,25 +234,37 @@ earlier one can only fail or ask. Give such a task a control: the same work
 with the facts in the prompt, an unrelated earlier session, and a `no_call`
 predicate on the two tools.
 
-**A plain path.** An agent sees its project's path in every tool call, and
-reads it. A run's project is normally at
-`~/.cache/koda-eval/work/<run>-<time>/<task>.<variant>.<model>.r<n>/project`.
-On 2026-11-28 a local model given `memory-recall-decision-control` on a
-variant named `search` reasoned from that path that "the eval seems to test
-whether I recall context", and searched past sessions "to be diligent",
-which is what the control fails. So a task with earlier sessions works in
-`work/<time>-<pid>/<n>/`, which names neither the run, the task nor the
-variant, and its row's `work` says which directory was its own (for
-`--keep-work`). Other tasks keep the path their earlier rows were measured
-under; their ids are in it.
+**Kept apart.** An agent looks around, and what it finds lying about
+spoils a task whose point is that the facts are in no file. On 2026-11-28
+a local model did each of these, so a task with earlier sessions is kept
+apart from them:
 
-**An empty build directory.** For the same reason such a task's `target/`
-isn't cloned from the task's shared cache, and its run leaves nothing
-there. The cache is what `verify` built, the solved stage's test binary
-included, and `strings` on that binary gives the hidden tests' values:
-the ones the task says are in no file. A fixture with no dependencies
-compiles in a second; a task on a koda checkout would pay a full build in
-every run.
+- **It read its project's path.** A run's project is normally at
+  `~/.cache/koda-eval/work/<run>-<time>/<task>.<variant>.<model>.r<n>/project`.
+  Given `memory-recall-decision-control` on a variant named `search`, the
+  model reasoned from that path that "the eval seems to test whether I
+  recall context" and searched past sessions "to be diligent", which is
+  what the control fails. With a plain path it didn't. Such a task works in
+  `work/apart/<random>/`, and its row's `work` says which folder was its
+  own (for `--keep-work`).
+- **It went up and looked at the runs beside it.** A no-access run listed
+  `work/`, went into the run before and searched it for the fact it lacked.
+  Beside a run of the other arm (`--jobs`, `--keep-work`, a crashed run) it
+  would have found the answer. `work/apart` can be entered but not listed
+  (mode 300), and the names in it can't be guessed, so a run reaches its own
+  folder and no other. To look inside one yourself, use the row's `work`,
+  or `chmod u+r` the folder.
+- **It looked under `target/` for hints.** A run's `target/` is normally a
+  clone of the task's shared cache, which is what `verify` built: the
+  solved stage's test binary is in it, and `strings` on that binary gives
+  the hidden tests' values. Such a task's build directory starts empty, its
+  run leaves nothing in the cache, and `verify` removes what it built. A
+  fixture with no dependencies compiles in a second; a task on a koda
+  checkout would pay a full build in every run.
+
+Other tasks keep the path and the cache their earlier rows were measured
+under, with their ids in the path. This is still not containment: the agent
+runs as you, and can read whatever you can, this repository included.
 
 The run's config directory is beside the project, and a shell command can
 list it (koda's sandbox keeps commands out of its database, not out of the

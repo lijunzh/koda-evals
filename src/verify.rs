@@ -76,6 +76,11 @@ fn verify_hidden(task: &Task, koda_repo: &Path) -> Result<(bool, String)> {
     for stage in ["start", "solved"] {
         let _ = std::fs::remove_dir_all(work.join(stage));
     }
+    // So does what the solved stage compiled to. A kept-apart task's runs
+    // start with an empty build directory, so nothing needs it.
+    if task.kept_apart() {
+        let _ = std::fs::remove_dir_all(&target);
+    }
     let (start, solved) = stages?;
 
     if !start.passed() && solved.passed() {
