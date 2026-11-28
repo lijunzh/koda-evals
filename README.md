@@ -246,6 +246,14 @@ variant, and its row's `work` says which directory was its own (for
 `--keep-work`). Other tasks keep the path their earlier rows were measured
 under; their ids are in it.
 
+**An empty build directory.** For the same reason such a task's `target/`
+isn't cloned from the task's shared cache, and its run leaves nothing
+there. The cache is what `verify` built, the solved stage's test binary
+included, and `strings` on that binary gives the hidden tests' values:
+the ones the task says are in no file. A fixture with no dependencies
+compiles in a second; a task on a koda checkout would pay a full build in
+every run.
+
 The run's config directory is beside the project, and a shell command can
 list it (koda's sandbox keeps commands out of its database, not out of the
 rest), the no-access arm's agent file included. That file's name says

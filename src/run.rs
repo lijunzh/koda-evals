@@ -415,7 +415,7 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
         .join("work")
         .join(format!("{}-{stamp}", run.name));
     // Where a task with earlier sessions works: a path that names neither
-    // the run, the task nor the variant (see `plain_work`).
+    // the run, the task nor the variant (see `kept_apart`).
     let plain_root = util::cache_dir()
         .join("work")
         .join(format!("{stamp}-{}", std::process::id()));
@@ -430,7 +430,7 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
                     let slot = format!("{}.{}.r{repeat}", variant.name, model.name);
                     let art = out.join(task.id()).join(&slot);
                     std::fs::create_dir_all(&art)?;
-                    let work = if plain_work(task) {
+                    let work = if kept_apart(task) {
                         plain_root.join(format!("{:03}", jobs.len() + 1))
                     } else {
                         work_root.join(format!("{}.{slot}", task.id()))
@@ -459,7 +459,7 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
 
     let mut finish = |job: &Job, mut row: Value| -> Result<()> {
         row["artifacts"] = json!(job.art.strip_prefix(&out).unwrap_or(&job.art));
-        if plain_work(job.task) {
+        if kept_apart(job.task) {
             // Its name says nothing, so the row says which run's it was:
             // where `--keep-work` left the project.
             row["work"] = json!(job.work);
@@ -547,17 +547,31 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
     Ok(out)
 }
 
-/// Whether a run of `task` works in a directory with a plain name. An agent
-/// sees its project's path in every tool call, and reads it: on
-/// 2026-11-28 a local model handed a control task found "the task name
-/// mentions memory-recall-decision-control" and "the session name is
-/// ….search" in its path, concluded "the eval seems to test whether I
-/// recall context", and searched past sessions "to be diligent", which is
-/// what the control fails. So a task with earlier sessions, whose point is
-/// what the agent goes looking for, gets `work/<time>-<pid>/<n>` in place
-/// of `work/<run>-<time>/<task>.<variant>.<model>.r<n>`. Other tasks keep
-/// the path their earlier rows were measured under.
-fn plain_work(task: &Task) -> bool {
+/// Whether a run of `task` is kept apart from everything that says what
+/// the task is: a task with earlier sessions, whose point is what the agent
+/// goes looking for and where a fact it can find lying around spoils the
+/// measurement. Such a run differs from others in two ways.
+///
+/// Its work directory has a plain name. An agent sees its project's path
+/// in every tool call, and reads it: on 2026-11-28 a local model handed a
+/// control task found "the task name mentions
+/// memory-recall-decision-control" and "the session name is ….search" in
+/// its path, concluded "the eval seems to test whether I recall context",
+/// and searched past sessions "to be diligent", which is what the control
+/// fails. So it gets `work/<time>-<pid>/<n>` in place of
+/// `work/<run>-<time>/<task>.<variant>.<model>.r<n>`.
+///
+/// Its build directory starts empty. The task's shared cache is what
+/// `verify` built, the solved stage's test binary included, and that
+/// binary holds the hidden tests' strings: the very values the task says
+/// are in no file. The same run looked under `target/` for hints. So
+/// nothing is cloned in, and nothing is left for the next run. A small
+/// fixture compiles in a second; a task on a koda checkout would pay a
+/// full build each run.
+///
+/// Other tasks keep the path and the cache their earlier rows were
+/// measured under.
+fn kept_apart(task: &Task) -> bool {
     !task.spec.earlier.is_empty()
 }
 
@@ -874,7 +888,9 @@ impl RunOne<'_> {
         project::materialize_with(task, Stage::Start, self.koda_repo, &project, self.memory)?;
         // In the project, where every agent's sandbox can write it.
         let target = project::target_dir(&project);
-        project::seed_target(&shared, &target)?;
+        if !kept_apart(task) {
+            project::seed_target(&shared, &target)?;
+        }
 
         // What happened before the graded session, if the task says
         // anything did. It has its own time limits and its own artifacts,
@@ -969,7 +985,7 @@ impl RunOne<'_> {
 
         // A task nobody verified starts cold; its first finished run leaves
         // the compiled dependencies for the others.
-        if !shared.exists() {
+        if !shared.exists() && !kept_apart(task) {
             std::fs::create_dir_all(shared.parent().context("target cache dir")?)?;
             let _ = std::fs::rename(&target, &shared);
         }

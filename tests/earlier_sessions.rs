@@ -179,6 +179,9 @@ fn earlier_sessions_run_first_and_only_the_graded_session_is_graded() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let (koda, _) = repo(root);
+    // The task's shared build cache, as `verify` would have left it.
+    let shared = root.join("cache/koda-eval/target/seeded");
+    write(shared.join("debug/solved-stage-test-binary"), "3 earlier\n");
     let out = run(
         root,
         &format!(
@@ -339,6 +342,14 @@ env = {{ STAND_IN = "hangs" }}
         said[1]["cwd"].as_str().unwrap().ends_with("/project") && said[1]["trust"] == "auto",
         "{seen:#}"
     );
+    // What `verify` built holds the hidden tests' strings, so the project
+    // gets none of it, and the run leaves nothing there either.
+    assert_eq!(
+        said[1]["files"],
+        serde_json::json!([".git", "README.md", "seeded.txt"]),
+        "{seen:#}"
+    );
+    assert_eq!(std::fs::read_dir(shared.join("debug")).unwrap().count(), 1);
     // The agent reads its project's path, so nothing in it names the run,
     // the task or the arm; the row says which directory was the run's.
     let work = found["work"].as_str().unwrap();
