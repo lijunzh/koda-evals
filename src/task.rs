@@ -83,7 +83,8 @@ pub struct Earlier {
     /// Koda trust mode: `plan` (default), which is read-only, so the
     /// session can't change the project, or `auto`. Whatever an `auto`
     /// session changes in the graded project is part of where the graded
-    /// session starts, and stays out of its diff.
+    /// session starts, and stays out of its diff. A variant's
+    /// `earlier_trust` (`run.rs`) holds the session in its mode instead.
     #[serde(default = "default_earlier_trust")]
     pub trust: String,
     /// Wall-clock limit for this session, all its turns together. Its own:

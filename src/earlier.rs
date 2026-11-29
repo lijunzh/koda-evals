@@ -114,7 +114,9 @@ pub struct Ended {
     /// Notes the session saved with koda's `MemoryWrite`. Every later
     /// session of the project is given koda's notes, whatever tools it is
     /// offered, so a session that saved some told the graded one by a way
-    /// that isn't a search. A read-only (`plan`) session can't save any.
+    /// that isn't a search. A read-only (`plan`) session can't save any;
+    /// one a variant's `earlier_trust` holds in `auto` can, which is what
+    /// the notes arms measure (`run.rs` keeps the notes themselves).
     pub notes_saved: u64,
     pub wall_ms: u64,
     pub timed_out: bool,

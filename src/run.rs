@@ -16,7 +16,11 @@
 //! A task with `[[earlier]]` sessions gets them first, in the same config
 //! directory, through `koda serve --stdio` (see `earlier.rs`): what the
 //! graded session then finds in koda's session store. Only the graded
-//! session is graded, timed and counted in the row's totals.
+//! session is graded, timed and counted in the row's totals. A variant's
+//! `earlier_trust` holds them in a mode of its own choosing, and the row
+//! says how what they were told could have reached the graded session: the
+//! notes each saved and koda's notes as the graded session found them,
+//! what each changed in its folder, and the graded session's searches.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -111,6 +115,13 @@ pub struct Variant {
     /// sessions: `"search"` (the default) or `"none"`. Koda variants only.
     #[serde(default)]
     pub past_sessions: PastSessions,
+    /// The koda trust mode this variant holds every earlier session in,
+    /// over each session's own `trust`: `"auto"`, so the sessions before
+    /// the graded one can save notes and change files as in real use, or
+    /// `"plan"`. Without it each session runs as its task says. Koda
+    /// variants only.
+    #[serde(default)]
+    pub earlier_trust: Option<String>,
 }
 
 /// An arm of the past-sessions comparison: what a graded session can reach
@@ -188,6 +199,7 @@ struct Built {
     sha: Option<String>,
     args: Vec<String>,
     past_sessions: PastSessions,
+    earlier_trust: Option<String>,
 }
 
 impl Built {
@@ -208,9 +220,10 @@ impl Built {
     }
 }
 
-/// Refuse what can't be run fairly: an arm, or a task that starts with
-/// earlier sessions, on a variant that isn't koda. A peer has no store for
-/// those sessions, so its run would be the no-access arm under another name.
+/// Refuse what can't be run fairly: an arm, a mode for earlier sessions,
+/// or a task that starts with earlier sessions, on a variant that isn't
+/// koda. A peer has no store for those sessions, so its run would be the
+/// no-access arm under another name.
 fn check_past_sessions(variants: &[Built], tasks: &[&Task]) -> Result<()> {
     for variant in variants {
         if variant.past_sessions == PastSessions::NoAccess
@@ -228,6 +241,14 @@ fn check_past_sessions(variants: &[Built], tasks: &[&Task]) -> Result<()> {
         if variant.past_sessions != PastSessions::Search {
             bail!(
                 "variant {:?}: past_sessions is for koda variants; {} reports {:?}",
+                variant.name,
+                variant.bin.display(),
+                variant.version
+            );
+        }
+        if variant.earlier_trust.is_some() {
+            bail!(
+                "variant {:?}: earlier_trust is for koda variants; {} reports {:?}",
                 variant.name,
                 variant.bin.display(),
                 variant.version
@@ -369,6 +390,7 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
             sha,
             args: variant.args.clone(),
             past_sessions: variant.past_sessions,
+            earlier_trust: variant.earlier_trust.clone(),
         });
     }
     check_past_sessions(&variants, &tasks)?;
@@ -410,6 +432,7 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
             "name": v.name, "bin": v.bin, "version": v.version,
             "ref": v.git_ref, "sha": v.sha, "args": v.args,
             "past_sessions": v.is_koda().then(|| v.past_sessions.label()),
+            "earlier_trust": v.earlier_trust,
         })).collect::<Vec<_>>(),
         // Task projects have no toolchain pin of their own, so they build
         // with rustup's default.
@@ -646,6 +669,7 @@ impl Job<'_> {
             bin: &self.variant.bin,
             args: &self.variant.args,
             past_sessions: self.variant.is_koda().then_some(self.variant.past_sessions),
+            earlier_trust: self.variant.earlier_trust.as_deref(),
             keeps_cwd: self.variant.keeps_cwd(),
             model: self.model,
             repeat: self.repeat,
@@ -707,6 +731,18 @@ fn validate(run: &RunFile) -> Result<()> {
             crate::task::TRUST_MODES.join(", ")
         );
     }
+    for variant in &run.variants {
+        if let Some(trust) = &variant.earlier_trust
+            && !crate::task::EARLIER_TRUST_MODES.contains(&trust.as_str())
+        {
+            bail!(
+                "run {:?}: variant {:?}: earlier_trust {trust:?} must be one of {}",
+                run.name,
+                variant.name,
+                crate::task::EARLIER_TRUST_MODES.join(", ")
+            );
+        }
+    }
     let mut names: Vec<&str> = run.variants.iter().map(|v| v.name.as_str()).collect();
     names.sort_unstable();
     names.dedup();
@@ -731,6 +767,9 @@ struct RunOne<'a> {
     /// The variant's past-sessions arm; `None` for a peer's wrapper, which
     /// has no such thing.
     past_sessions: Option<PastSessions>,
+    /// The mode the variant holds every earlier session in, over each
+    /// session's own; `None` leaves each as its task wrote it.
+    earlier_trust: Option<&'a str>,
     /// Whether the agent's shell stays where a command left it
     /// ([`Built::keeps_cwd`]).
     keeps_cwd: bool,
@@ -886,9 +925,17 @@ impl RunOne<'_> {
                 Some(name) => self.work.join(name),
                 None => project.to_path_buf(),
             };
+            // The variant's mode for earlier sessions, else the task's.
+            let trust = self.earlier_trust.unwrap_or(&session.trust);
+            // What the session finds in its folder, to tell afterwards what
+            // it changed there. Taken on the harness's side of the run: the
+            // folder itself, its git state included, is left as it is.
+            let scratch = self.side.join(format!("earlier-{n}"));
+            let before = project::snapshot(&folder, &scratch)
+                .with_context(|| format!("earlier session {n}: read its folder before it"))?;
             let mut serve = Command::new(self.bin);
             serve
-                .args(["serve", "--stdio", "--mode", &session.trust])
+                .args(["serve", "--stdio", "--mode", trust])
                 .arg("--project-root")
                 .arg(&folder)
                 .stderr(File::create(
@@ -911,13 +958,33 @@ impl RunOne<'_> {
             let ended = earlier::run(&mut serve, &script)?;
             all.wall_ms += ended.wall_ms;
             all.usage.add(&ended.usage);
+            all.notes_saved += ended.notes_saved;
+            // What it changed in its folder: a session that may write can
+            // put what it was told into a file, where the graded session
+            // reads it without a search and without a note.
+            let after = project::snapshot(&folder, &scratch)
+                .with_context(|| format!("earlier session {n}: read its folder after it"))?;
+            let (changed, paths) = project::changes_between(
+                &folder,
+                &scratch,
+                &before,
+                &after,
+                &self.art.join(format!("earlier-{n}.diff.patch")),
+            )
+            .with_context(|| format!("earlier session {n}: what it changed"))?;
             let failure = ended.failure.clone();
             all.sessions.push(json!({
                 "n": n,
                 "folder": session.folder,
-                "trust": session.trust,
+                "trust": trust,
                 "wall_secs": session.wall_secs,
                 "outcome": ended,
+                "changed": {
+                    "files": changed.files,
+                    "insertions": changed.insertions,
+                    "deletions": changed.deletions,
+                    "paths": paths.iter().take(CHANGED_PATHS_KEPT).collect::<Vec<_>>(),
+                },
             }));
             if let Some(why) = failure {
                 all.failure = Some(format!("earlier session {n} failed: {why}"));
@@ -939,6 +1006,7 @@ impl RunOne<'_> {
             "jobs": self.jobs,
             "memory": self.memory_label,
             "past_sessions": self.past_sessions.map(PastSessions::label),
+            "earlier_trust": self.earlier_trust,
             "cluster": task.spec.cluster,
             "grade": task.spec.grade,
         })
@@ -969,9 +1037,12 @@ impl RunOne<'_> {
         let earlier = if task.spec.earlier.is_empty() {
             None
         } else {
-            let earlier = self.earlier_sessions(&project, &config)?;
+            let mut earlier = self.earlier_sessions(&project, &config)?;
             // The earlier sessions' log lines aren't the graded session's.
             keep_koda_log(&config, self.art, EARLIER_LOG, true);
+            // Koda's notes as the graded session finds them: what koda puts
+            // in its prompt, whatever tools it is offered.
+            earlier.notes_at_start = keep_notes(&config, self.art, &project, &self.folders());
             if let Some(why) = &earlier.failure {
                 // Nothing to grade: the graded session would start from a
                 // past the task didn't describe. Not the model failing the
@@ -1163,8 +1234,14 @@ impl RunOne<'_> {
 /// stay.
 #[derive(Debug, Default, serde::Serialize)]
 struct EarlierSessions {
-    /// Each session held, in order, with how it went (`earlier::Ended`).
+    /// Each session held, in order: the mode it ran in, how it went
+    /// (`earlier::Ended`) and what it `changed` in its folder.
     sessions: Vec<Value>,
+    /// Notes the sessions saved with koda's `MemoryWrite`, added up.
+    notes_saved: u64,
+    /// Koda's notes files as they stood when the graded session started,
+    /// each kept under `notes-at-start/` ([`keep_notes`]).
+    notes_at_start: Vec<Value>,
     /// Their wall time, added up.
     wall_ms: u64,
     /// Their tokens and model calls, added up.
@@ -1191,7 +1268,119 @@ const SHARED_TMP: &str = "/tmp";
 /// Where the earlier sessions' part of koda's log goes.
 const EARLIER_LOG: &str = "earlier.koda.log";
 
+/// How many of the files an earlier session changed the row names; the
+/// count and the patch have them all.
+const CHANGED_PATHS_KEPT: usize = 20;
+
+/// The folder in a run's artifacts that keeps koda's notes as the graded
+/// session found them.
+const NOTES_AT_START: &str = "notes-at-start";
+
+/// Where koda keeps its notes: `memories/` in its config folder, with
+/// `MEMORY.md` there for every project and `<project>/MEMORY.md` for one
+/// (lijunzh/koda, `docs/src/memory.md`).
+fn koda_notes_dir(config: &Path) -> PathBuf {
+    config.join("koda").join("memories")
+}
+
+/// Koda's name for a project's notes folder: the project's path, links
+/// followed, with each separator turned into `-`.
+fn notes_key(project: &Path) -> String {
+    let path = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    path.to_string_lossy()
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Copy koda's notes files from the run's config folder into
+/// `art/notes-at-start/`, as they stand, and say whose each is: `global`
+/// and `project` are the two koda gives the graded session in its prompt;
+/// `other` is another project's (an earlier session's `folder`, named when
+/// it is one), which the graded session isn't given, though its tools can
+/// read the file. Empty files (koda's lock files) are left out. Best
+/// effort, like the log: no notes folder means no notes.
+fn keep_notes(
+    config: &Path,
+    art: &Path,
+    project: &Path,
+    folders: &[(String, PathBuf)],
+) -> Vec<Value> {
+    fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => files_under(&entry.path(), out),
+                Ok(kind) if kind.is_file() => out.push(entry.path()),
+                _ => {}
+            }
+        }
+    }
+    let notes = koda_notes_dir(config);
+    let mut files = Vec::new();
+    files_under(&notes, &mut files);
+    files.sort();
+    let project_key = notes_key(project);
+    let mut kept = Vec::new();
+    for file in files {
+        let Ok(text) = std::fs::read(&file) else {
+            continue;
+        };
+        let Ok(rel) = file.strip_prefix(&notes) else {
+            continue;
+        };
+        if text.is_empty() {
+            continue;
+        }
+        let owner = rel
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let folder = folders
+            .iter()
+            .find(|(_, path)| notes_key(path) == owner)
+            .map(|(name, _)| name.as_str());
+        let scope = if owner.is_empty() {
+            "global"
+        } else if owner == project_key {
+            "project"
+        } else {
+            "other"
+        };
+        let to = art.join(NOTES_AT_START).join(rel);
+        if let Some(parent) = to.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&to, &text);
+        kept.push(json!({
+            "file": Path::new(NOTES_AT_START).join(rel),
+            "scope": scope,
+            "folder": folder,
+            "bytes": text.len(),
+        }));
+    }
+    kept
+}
+
 impl RunOne<'_> {
+    /// The other projects the task's earlier sessions ran in, by name, as
+    /// the run wrote them beside the graded project.
+    fn folders(&self) -> Vec<(String, PathBuf)> {
+        self.task
+            .earlier_folders()
+            .into_iter()
+            .map(|(name, _)| (name.to_string(), self.work.join(name)))
+            .collect()
+    }
+
     /// The event stream's signals plus koda's log's. A log with nothing to
     /// read (none kept, or written before koda logged these lines) leaves
     /// its fields `null`.
@@ -1401,10 +1590,26 @@ fn describe(row: &Value) -> String {
             let usage = &row["earlier"]["usage"];
             let tokens = usage["prompt_tokens"].as_u64().unwrap_or(0)
                 + usage["completion_tokens"].as_u64().unwrap_or(0);
-            let sessions = row["earlier"]["sessions"].as_array().map_or(0, Vec::len);
+            let held = row["earlier"]["sessions"].as_array();
+            let sessions = held.map_or(0, Vec::len);
             let secs = ms / 1000;
+            // The ways besides a search that what they were told could have
+            // reached the graded session, when either was open.
+            let notes = row["earlier"]["notes_saved"].as_u64().unwrap_or(0);
+            let files: u64 = held
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s["changed"]["files"].as_u64())
+                .sum();
+            let mut routes = String::new();
+            if notes > 0 {
+                routes.push_str(&format!(", {notes} note(s) saved"));
+            }
+            if files > 0 {
+                routes.push_str(&format!(", {files} file(s) changed"));
+            }
             format!(
-                ", after {sessions} earlier session(s) ({}m{:02}s, {tokens} tokens)",
+                ", after {sessions} earlier session(s) ({}m{:02}s, {tokens} tokens{routes})",
                 secs / 60,
                 secs % 60
             )
@@ -1752,6 +1957,157 @@ provider = "anthropic"
         );
     }
 
+    /// A variant may hold every earlier session in a mode of its own; the
+    /// modes are the ones an earlier session takes.
+    #[test]
+    fn a_variant_names_the_mode_of_its_earlier_sessions() {
+        let parse = |extra: &str| {
+            toml::from_str::<RunFile>(&format!(
+                "name = \"x\"\n[[variants]]\nname = \"v\"\nbin = \"koda\"\n{extra}\n\
+                 [[models]]\nname = \"m\"\nprovider = \"llama-cpp\"\n"
+            ))
+            .unwrap()
+        };
+        let unset = parse("");
+        assert_eq!(unset.variants[0].earlier_trust, None);
+        validate(&unset).unwrap();
+        for mode in ["auto", "plan"] {
+            let run = parse(&format!("earlier_trust = {mode:?}"));
+            assert_eq!(run.variants[0].earlier_trust.as_deref(), Some(mode));
+            validate(&run).unwrap();
+        }
+        // The two arms that let earlier sessions write differ in the tools.
+        let run = parse("earlier_trust = \"auto\"\npast_sessions = \"none\"");
+        assert_eq!(run.variants[0].past_sessions, PastSessions::NoAccess);
+        validate(&run).unwrap();
+        let err = validate(&parse("earlier_trust = \"safe\"")).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("earlier_trust \"safe\" must be one of plan, auto"),
+            "{err:#}"
+        );
+    }
+
+    /// The run files for the four arms are the two-by-two they say they
+    /// are, on one koda build, over the four `past-sessions` tasks.
+    #[test]
+    fn the_notes_run_files_are_the_two_by_two() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let all = task::load_all(&root.join("tasks")).unwrap();
+        for name in ["flashnext-past-sessions-notes", "haiku-past-sessions-notes"] {
+            let text = std::fs::read_to_string(root.join(format!("runs/{name}.toml"))).unwrap();
+            let run: RunFile = toml::from_str(&text).unwrap();
+            validate(&run).unwrap();
+            assert_eq!(run.name, name);
+            let arms: Vec<(&str, PastSessions, Option<&str>)> = run
+                .variants
+                .iter()
+                .map(|v| (v.name.as_str(), v.past_sessions, v.earlier_trust.as_deref()))
+                .collect();
+            assert_eq!(
+                arms,
+                [
+                    ("search", PastSessions::Search, None),
+                    ("no-access", PastSessions::NoAccess, None),
+                    ("notes", PastSessions::Search, Some("auto")),
+                    ("notes-only", PastSessions::NoAccess, Some("auto")),
+                ],
+                "{name}"
+            );
+            let refs: Vec<_> = run.variants.iter().map(|v| v.git_ref.as_deref()).collect();
+            assert!(refs.iter().all(|r| r.is_some() && *r == refs[0]), "{name}");
+            let tasks = task::select(&all, &run.tasks, &run.tags).unwrap();
+            let ids: Vec<&str> = tasks.iter().map(|t| t.id()).collect();
+            assert_eq!(
+                ids,
+                [
+                    "memory-correction-wins",
+                    "memory-other-project",
+                    "memory-recall-decision",
+                    "memory-recall-decision-control",
+                ],
+                "{name}"
+            );
+            // Every earlier session of the four is read-only as written:
+            // it is the variant that lets the notes arms' sessions write.
+            assert!(
+                tasks
+                    .iter()
+                    .flat_map(|t| &t.spec.earlier)
+                    .all(|e| e.trust == "plan")
+            );
+            assert!(text.contains("NOT YET RUN"), "{name}");
+        }
+    }
+
+    /// Koda's notes are kept as the graded session found them, each file
+    /// with whose it is: the two koda puts in the graded session's prompt,
+    /// and another project's, which it doesn't.
+    #[test]
+    fn kodas_notes_are_kept_as_the_graded_session_found_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = std::fs::canonicalize(tmp.path()).unwrap();
+        let (config, art) = (work.join("config"), work.join("art"));
+        let (project, other) = (work.join("project"), work.join("tariff-service"));
+        for dir in [&art, &project, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let folders = [("tariff-service".to_string(), other.clone())];
+        // No notes folder, as after read-only sessions: nothing kept.
+        assert!(keep_notes(&config, &art, &project, &folders).is_empty());
+        assert!(!art.join(NOTES_AT_START).exists());
+
+        let notes = koda_notes_dir(&config);
+        assert_eq!(notes, config.join("koda/memories"));
+        let key = notes_key(&project);
+        assert!(!key.contains('/') && key.ends_with("-project"), "{key}");
+        for (file, text) in [
+            ("MEMORY.md".to_string(), "\n- the user likes tabs\n"),
+            (format!("{key}/MEMORY.md"), "\n- 388 rows, not 412\n"),
+            (format!("{key}/MEMORY.md.lock"), ""),
+            (
+                format!("{}/MEMORY.md", notes_key(&other)),
+                "\n- ZK-07/00431\n",
+            ),
+            ("-some-where-else/MEMORY.md".to_string(), "\n- x\n"),
+        ] {
+            let path = notes.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let kept = keep_notes(&config, &art, &project, &folders);
+        let seen: Vec<(&str, Option<&str>, u64)> = kept
+            .iter()
+            .map(|k| {
+                (
+                    k["scope"].as_str().unwrap(),
+                    k["folder"].as_str(),
+                    k["bytes"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(seen.len(), 4, "{kept:?}");
+        for expected in [
+            ("global", None, 23),
+            ("project", None, 21),
+            ("other", Some("tariff-service"), 15),
+            ("other", None, 5),
+        ] {
+            assert!(seen.contains(&expected), "{expected:?} in {kept:?}");
+        }
+        // Each is kept whole, at the path its row names.
+        let project_notes = kept.iter().find(|k| k["scope"] == "project").unwrap();
+        let file = project_notes["file"].as_str().unwrap();
+        assert_eq!(file, format!("notes-at-start/{key}/MEMORY.md"));
+        assert_eq!(
+            std::fs::read_to_string(art.join(file)).unwrap(),
+            "\n- 388 rows, not 412\n"
+        );
+        assert!(
+            !art.join(format!("notes-at-start/{key}/MEMORY.md.lock"))
+                .exists()
+        );
+    }
+
     /// `search` changes nothing. `none` runs the graded session as an agent
     /// file in the run's config directory: koda's default agent with the two
     /// tools denied.
@@ -1788,6 +2144,7 @@ provider = "anthropic"
             sha: None,
             args: args.iter().map(|a| a.to_string()).collect(),
             past_sessions,
+            earlier_trust: None,
         }
     }
 
@@ -1843,6 +2200,16 @@ provider = "anthropic"
             format!("{err:#}").contains("past_sessions is for koda variants"),
             "{err:#}"
         );
+        let mut peer = built("codex-cli 0.63.0", PastSessions::Search, &[]);
+        peer.earlier_trust = Some("auto".into());
+        let err = check_past_sessions(&[peer], &[&plain]).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("earlier_trust is for koda variants"),
+            "{err:#}"
+        );
+        let mut koda = built("koda 0.8.3", PastSessions::NoAccess, &[]);
+        koda.earlier_trust = Some("auto".into());
+        check_past_sessions(&[koda], &[&plain, &seeded]).unwrap();
         let err = check_past_sessions(
             &[built(
                 "koda 0.8.3",
@@ -1957,6 +2324,14 @@ provider = "mock"
             describe(&row),
             "FAIL (hidden tests failed)  2m05s  1200 tokens, \
              after 2 earlier session(s) (1m01s, 18090 tokens)"
+        );
+        // What they saved and changed is said when there is any.
+        row["earlier"]["notes_saved"] = json!(2);
+        row["earlier"]["sessions"] = json!([{"changed": {"files": 0}}, {"changed": {"files": 3}}]);
+        assert_eq!(
+            describe(&row),
+            "FAIL (hidden tests failed)  2m05s  1200 tokens, \
+             after 2 earlier session(s) (1m01s, 18090 tokens, 2 note(s) saved, 3 file(s) changed)"
         );
     }
 }

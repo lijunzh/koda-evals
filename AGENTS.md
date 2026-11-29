@@ -16,6 +16,10 @@ notes are not needed and must not be copied into commits or public docs.
   `src/keys.rs`, which reads API keys from koda's keystore
   (`<config dir>/db/koda.db`, table `kv_store`, rows `apikey:<ENV_NAME>`) so
   isolated runs can authenticate; keep that the only place that looks inside.
+  What koda leaves in a run's own config folder is evidence, not an
+  interface: the harness copies its log, its database and its notes
+  (`memories/`) out as they are, and follows koda's documented name for a
+  project's notes folder only to say whose notes a file holds.
 - **A run finds nothing about itself or another run.** Its folder's path
   names nothing, its build directory starts from the task's start state
   alone, the folders around it can't be listed, and what its agent reached

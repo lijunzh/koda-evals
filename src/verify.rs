@@ -14,7 +14,10 @@
 //! other projects they run in are written out once, as a run would, and the
 //! note says what the hidden tests' start doesn't cover: a session allowed
 //! to change the graded project runs before the graded one, so the start
-//! `verify` checked is the one before it.
+//! `verify` checked is the one before it. `--earlier-trust` checks the
+//! tasks as a variant with that `earlier_trust` runs them (`run.rs`): the
+//! hidden tests are the same two stages, and the note names the mode each
+//! session is held in, with the same warning where one may now write.
 //!
 //! Run it before a task joins a suite. It also makes the task's seed
 //! (`seed.rs`), so the agent's first build doesn't start cold.
@@ -29,8 +32,9 @@ use crate::task::Task;
 use crate::transcript::Transcript;
 use crate::util;
 
-/// Check every task; true when all of them are fair.
-pub fn verify(tasks: &[&Task], koda_repo: &Path) -> Result<bool> {
+/// Check every task; true when all of them are fair. `earlier_trust` is a
+/// variant's: the mode every earlier session is held in, over its own.
+pub fn verify(tasks: &[&Task], koda_repo: &Path, earlier_trust: Option<&str>) -> Result<bool> {
     util::seal_cache()?;
     let mut all_fair = true;
     for task in tasks {
@@ -53,7 +57,7 @@ pub fn verify(tasks: &[&Task], koda_repo: &Path) -> Result<bool> {
             notes.push(note);
         }
         if !task.spec.earlier.is_empty() {
-            let (ok, note) = verify_earlier(task);
+            let (ok, note) = verify_earlier(task, earlier_trust);
             fair &= ok;
             notes.push(note);
         }
@@ -114,7 +118,7 @@ fn verify_hidden(task: &Task, koda_repo: &Path) -> Result<(bool, String)> {
 
 /// Earlier sessions: each other project can be written out, and the note
 /// names where each session runs and what it may do there.
-fn verify_earlier(task: &Task) -> (bool, String) {
+fn verify_earlier(task: &Task, earlier_trust: Option<&str>) -> (bool, String) {
     let work = util::cache_dir()
         .join("verify")
         .join(format!("{}.earlier", task.id()));
@@ -130,11 +134,18 @@ fn verify_earlier(task: &Task) -> (bool, String) {
     if let Err(e) = written {
         return (false, format!("earlier sessions can't be set up: {e:#}"));
     }
-    (true, earlier_note(task))
+    (true, earlier_note(task, earlier_trust))
 }
 
-fn earlier_note(task: &Task) -> String {
+/// Where each earlier session runs and in which mode: its own, or the one
+/// a variant's `earlier_trust` holds it in, with the task's beside it where
+/// the two differ.
+fn earlier_note(task: &Task, earlier_trust: Option<&str>) -> String {
     let sessions = &task.spec.earlier;
+    fn held_in<'a>(variant: Option<&'a str>, own: &'a str) -> &'a str {
+        variant.unwrap_or(own)
+    }
+    let mode = |own| held_in(earlier_trust, own);
     let places: Vec<String> = sessions
         .iter()
         .map(|s| {
@@ -143,7 +154,13 @@ fn earlier_note(task: &Task) -> String {
                 0 => String::new(),
                 n => format!(", {} turns", n + 1),
             };
-            format!("{} in {place}{turns}", s.trust)
+            let held = mode(&s.trust);
+            let written = if held == s.trust {
+                String::new()
+            } else {
+                format!(" ({} in the task)", s.trust)
+            };
+            format!("{held}{written} in {place}{turns}")
         })
         .collect();
     let mut note = format!(
@@ -153,11 +170,17 @@ fn earlier_note(task: &Task) -> String {
     );
     if sessions
         .iter()
-        .any(|s| s.folder.is_none() && s.trust != "plan")
+        .any(|s| s.folder.is_none() && mode(&s.trust) != "plan")
     {
         note.push_str(
             " (a session that can change the project runs first: the hidden tests' \
              start was checked before it)",
+        );
+    }
+    if sessions.iter().any(|s| mode(&s.trust) != "plan") {
+        note.push_str(
+            "; a session that can write may save notes, which koda gives the graded \
+             session whatever tools it is offered",
         );
     }
     note
@@ -282,19 +305,38 @@ mod tests {
         .unwrap();
         let task = Task::load(&dir).unwrap();
         assert_eq!(
-            earlier_note(&task),
+            earlier_note(&task, None),
             "2 earlier session(s): plan in the project; plan in importer, 2 turns"
         );
+        // As a variant with `earlier_trust = "auto"` runs it: both may
+        // write, and the note says what that opens.
+        assert_eq!(
+            earlier_note(&task, Some("auto")),
+            "2 earlier session(s): auto (plan in the task) in the project; \
+             auto (plan in the task) in importer, 2 turns \
+             (a session that can change the project runs first: the hidden tests' \
+             start was checked before it); a session that can write may save notes, \
+             which koda gives the graded session whatever tools it is offered"
+        );
+        // The mode the task already has changes nothing.
+        assert_eq!(earlier_note(&task, Some("plan")), earlier_note(&task, None));
 
         std::fs::write(
             dir.join("task.toml"),
             toml("[[earlier]]\nprompt = \"a\"\ntrust = \"auto\"\n"),
         )
         .unwrap();
-        let note = earlier_note(&Task::load(&dir).unwrap());
+        let task = Task::load(&dir).unwrap();
+        let note = earlier_note(&task, None);
         assert!(
             note.starts_with("1 earlier session(s): auto in the project (a session that can"),
             "{note}"
+        );
+        assert_eq!(earlier_note(&task, Some("auto")), note);
+        // Held read-only by the variant, it can change nothing.
+        assert_eq!(
+            earlier_note(&task, Some("plan")),
+            "1 earlier session(s): plan (auto in the task) in the project"
         );
     }
 

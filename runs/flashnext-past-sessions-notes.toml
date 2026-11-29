@@ -1,0 +1,89 @@
+# How what the user said in earlier sessions reaches a later one, on the
+# local model: the four `past-sessions` tasks in four arms of one koda
+# build, a two-by-two of two settings (README, "The four arms").
+#                         earlier sessions       earlier sessions
+#                         read-only (`plan`)     may write (`auto`)
+#   search tools offered  search                 notes
+#   search tools denied   no-access              notes-only
+#   search      koda as released on tasks whose earlier sessions can leave
+#               nothing behind: a search is the only way to what was said
+#   no-access   past_sessions = "none": no way at all; a pass means a leak
+#   notes       earlier_trust = "auto": real use. An earlier session can
+#               save notes (MemoryWrite), which koda puts in every later
+#               session's prompt, and change files; the graded one can
+#               search too
+#   notes-only  both settings: what the notes carry by themselves
+# The first two are flashnext-past-sessions' arms, whose recorded result
+# (4 of 4 and 1 of 4 on v0.8.3) stays in that file. They are repeated here
+# so all four cells come from one build and one pass.
+#
+# NOT YET RUN: neither this file nor its two new arms. Nothing below is a
+# result.
+#
+# Koda is 6abae96 (lijunzh/koda `main` of 2026-11-29), not the two-arm
+# run's v0.8.3, for two reasons. Its search falls back from the exact text
+# (#1905), which is what the search arm should now be measured with: on
+# v0.8.3 Haiku failed two recall tasks on a query that wasn't in a session
+# word for word. And it sends koda's notes in a block of their own, as
+# background that may be out of date (#1901); v0.8.3 sent them inside the
+# project's instructions, ranked as instructions. So the notes arms measure
+# the notes as koda frames them now. The memory pipeline (#1902) is in this
+# build and off, as koda starts. A row here and a row of the v0.8.3 run
+# differ in the build: don't put them in one pass rate.
+#
+# What to read (each row's `earlier`, `behaviour.past_session_calls`, and
+# the report's "Earlier sessions" table):
+# - the bar of the two-arm run still holds for the first two arms: every
+#   no-access run of a recall task fails, the control passes in both;
+# - a pass in `notes-only` with notes saved and no file changed is the
+#   notes carrying the facts; with `changed.files` above 0 the earlier
+#   session may have written them into the project instead, which is a
+#   third way and not the notes: read `earlier-<n>.diff.patch`;
+# - `notes_at_start` says whose notes the graded session was given. In
+#   memory-other-project the earlier session runs in the tariff service's
+#   folder, so a note it saves for "this project" is that project's, and
+#   koda doesn't put it in the invoices session's prompt (scope `other`);
+#   only a note saved with scope "global" travels. A fail there in
+#   `notes-only` is that, not a broken arm;
+# - the control's predicate (no SearchSessions or ReadSession call) is the
+#   same in all four arms; in the denied arms it can't fail.
+# The earlier sessions are held again for each arm with the run's model, so
+# what each saves or writes varies run to run: `notes_saved` is a
+# measurement, not a setting. One run a cell shows the mechanism, not a
+# pass rate.
+# Local, no API cost; after bin/gpu-check.
+#   bin/serve-gguf flashnext && ./target/release/koda-eval run runs/flashnext-past-sessions-notes.toml
+
+name = "flashnext-past-sessions-notes"
+tags = ["memory", "past-sessions"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "search"
+ref = "6abae967ecbc7883739c3c2dc7e5b3663cb47c0d"
+
+[[variants]]
+name = "no-access"
+ref = "6abae967ecbc7883739c3c2dc7e5b3663cb47c0d"
+past_sessions = "none"
+
+[[variants]]
+name = "notes"
+ref = "6abae967ecbc7883739c3c2dc7e5b3663cb47c0d"
+earlier_trust = "auto"
+
+[[variants]]
+name = "notes-only"
+ref = "6abae967ecbc7883739c3c2dc7e5b3663cb47c0d"
+past_sessions = "none"
+earlier_trust = "auto"
+
+[[models]]
+name = "flashnext"
+provider = "llama-cpp"
+base_url = "http://localhost:8080/v1"
+model = "flashnext"
+max_context_tokens = 262144
+reasoning_effort = "xhigh"

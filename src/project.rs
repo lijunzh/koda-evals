@@ -345,6 +345,11 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
 /// Run git in `dir` with a neutral identity, ignoring the user's global
 /// and system config (hooks, templates, commit signing).
 fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    git_with(dir, args, &[])
+}
+
+/// [`git`], with more in its environment.
+fn git_with(dir: &Path, args: &[&str], env: &[(&str, PathBuf)]) -> Result<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -357,6 +362,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .envs(env.iter().map(|(name, value)| (name, value)))
         .output()
         .context("run git")?;
     if !out.status.success() {
@@ -376,20 +382,22 @@ pub struct DiffStat {
     pub deletions: u32,
 }
 
+/// What a diff of a project covers. A fixture without a Cargo.lock gets one
+/// from the agent's first `cargo` call, and running Python writes
+/// `__pycache__`; those are the tools' footprints, not the agent's.
+const DIFF_SCOPE: [&str; 5] = [
+    "--",
+    ".",
+    ":!Cargo.lock",
+    ":(exclude,glob)**/__pycache__/**",
+    ":(exclude,glob)**/*.pyc",
+];
+
 /// Save everything the agent changed (new files included) as a patch, and
 /// count it.
 pub fn capture_diff(dir: &Path, patch: &Path) -> Result<DiffStat> {
     git(dir, &["add", "-A"])?;
-    // A fixture without a Cargo.lock gets one from the agent's first
-    // `cargo` call, and running Python writes `__pycache__`; those are the
-    // tools' footprints, not the agent's.
-    let scope = [
-        "--",
-        ".",
-        ":!Cargo.lock",
-        ":(exclude,glob)**/__pycache__/**",
-        ":(exclude,glob)**/*.pyc",
-    ];
+    let scope = DIFF_SCOPE;
     // Against the start commit, not HEAD: an agent's own commits are part
     // of what it changed.
     let roots = git(dir, &["rev-list", "--max-parents=0", "HEAD"])?;
@@ -400,6 +408,59 @@ pub fn capture_diff(dir: &Path, patch: &Path) -> Result<DiffStat> {
     let mut stat = vec!["diff", "--cached", "--numstat", start.as_str()];
     stat.extend(scope);
     Ok(parse_numstat(&git(dir, &stat)?))
+}
+
+/// A project's files as they stand, as a git tree, taken without changing
+/// the project: its index, its commits and its object store stay as they
+/// are, to the modification time, because the next session's agent reads
+/// them (`git status`, `git log`). The tree is built in `scratch`, a folder
+/// of the harness's own, from an empty index into an object store there, so
+/// git has no reason to touch the project's. What the project's ignore
+/// rules leave out (`target/`, and whatever its `.gitignore` names) is left
+/// out here too, as in [`capture_diff`].
+pub fn snapshot(dir: &Path, scratch: &Path) -> Result<String> {
+    std::fs::create_dir_all(scratch.join("objects"))
+        .with_context(|| format!("create {}", scratch.display()))?;
+    // Every file is read anew: an index that knew the project's own objects
+    // would have git mark them as used again, in the project.
+    let _ = std::fs::remove_file(scratch.join("index"));
+    git_beside(dir, scratch, &["add", "-A"])?;
+    Ok(git_beside(dir, scratch, &["write-tree"])?
+        .trim()
+        .to_string())
+}
+
+/// What changed between two [`snapshot`]s of a project: the patch, saved at
+/// `patch`, its count, and the files it names.
+pub fn changes_between(
+    dir: &Path,
+    scratch: &Path,
+    before: &str,
+    after: &str,
+    patch: &Path,
+) -> Result<(DiffStat, Vec<String>)> {
+    let diff = |how: &str| -> Result<String> {
+        let mut args = vec!["diff", how, before, after];
+        args.extend(DIFF_SCOPE);
+        git_beside(dir, scratch, &args)
+    };
+    std::fs::write(patch, diff("--binary")?)?;
+    let stat = parse_numstat(&diff("--numstat")?);
+    let files = diff("--name-only")?.lines().map(str::to_string).collect();
+    Ok((stat, files))
+}
+
+/// [`git`] in `dir`, with its index and its objects in `scratch` and none
+/// of the project's own.
+fn git_beside(dir: &Path, scratch: &Path, args: &[&str]) -> Result<String> {
+    git_with(
+        dir,
+        args,
+        &[
+            ("GIT_INDEX_FILE", scratch.join("index")),
+            ("GIT_OBJECT_DIRECTORY", scratch.join("objects")),
+        ],
+    )
 }
 
 fn parse_numstat(text: &str) -> DiffStat {
@@ -657,6 +718,102 @@ mod tests {
             patch.contains("+graded") && !patch.contains("two"),
             "{patch}"
         );
+    }
+
+    /// Every file under `dir`, `.git` included, with its size, a hash of
+    /// its bytes and its modification time. Lock files aren't listed: they
+    /// are git's, and come and go by themselves.
+    fn everything_in(dir: &Path) -> Vec<(PathBuf, usize, u64, SystemTime)> {
+        use std::hash::{Hash, Hasher};
+        fn walk(dir: &Path, out: &mut Vec<(PathBuf, usize, u64, SystemTime)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                // Git's own background upkeep after a commit holds a lock
+                // file for a moment (`objects/maintenance.lock`).
+                if entry.path().extension().is_some_and(|e| e == "lock") {
+                    continue;
+                }
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    walk(&entry.path(), out);
+                } else {
+                    let changed = entry.metadata().unwrap().modified().unwrap();
+                    let bytes = std::fs::read(entry.path()).unwrap();
+                    let mut hash = std::collections::hash_map::DefaultHasher::new();
+                    bytes.hash(&mut hash);
+                    out.push((entry.path(), bytes.len(), hash.finish(), changed));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, &mut out);
+        out.sort();
+        out
+    }
+
+    /// What one earlier session changed is told from what the one before
+    /// it did, commits and new files included, and taking the snapshots
+    /// changes nothing in the project: not a file, not its index, not an
+    /// object. The session after it finds the project as the one before
+    /// left it.
+    #[test]
+    fn a_sessions_changes_are_read_without_touching_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join("__pycache__")).unwrap();
+        std::fs::write(src.join("a.txt"), "one\n").unwrap();
+        std::fs::write(src.join("b.txt"), "one\n").unwrap();
+        let dir = tmp.path().join("project");
+        materialize_folder(&src, &dir).unwrap();
+        let scratch = tmp.path().join("scratch");
+        // This test's own commit below starts none of git's upkeep.
+        git(&dir, &["config", "maintenance.auto", "false"]).unwrap();
+        git(&dir, &["config", "gc.auto", "0"]).unwrap();
+
+        let untouched = everything_in(&dir);
+        let start = snapshot(&dir, &scratch).unwrap();
+        // A session that changed nothing, as a read-only one can't.
+        let same = snapshot(&dir, &scratch).unwrap();
+        let patch = tmp.path().join("earlier-1.diff.patch");
+        let (stat, files) = changes_between(&dir, &scratch, &start, &same, &patch).unwrap();
+        assert_eq!((stat, files), (DiffStat::default(), Vec::new()));
+        assert_eq!(std::fs::read_to_string(&patch).unwrap(), "");
+        assert_eq!(everything_in(&dir), untouched);
+
+        // One that commits a change, leaves a new file, and builds.
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        git(&dir, &["commit", "-qam", "earlier", "--no-verify"]).unwrap();
+        std::fs::write(dir.join("DECISIONS.md"), "The limit is 388.\n").unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        std::fs::write(dir.join("target/built"), "x").unwrap();
+        std::fs::write(dir.join("Cargo.lock"), "x").unwrap();
+        let left = everything_in(&dir);
+        let first = snapshot(&dir, &scratch).unwrap();
+        let (stat, files) = changes_between(&dir, &scratch, &start, &first, &patch).unwrap();
+        assert_eq!((stat.files, stat.insertions, stat.deletions), (2, 2, 1));
+        assert_eq!(files, ["DECISIONS.md", "a.txt"]);
+        let text = std::fs::read_to_string(&patch).unwrap();
+        assert!(
+            text.contains("+The limit is 388.") && text.contains("+two"),
+            "{text}"
+        );
+        assert!(!text.contains("target") && !text.contains("Cargo.lock"));
+        assert_eq!(everything_in(&dir), left);
+        assert_eq!(
+            git(&dir, &["status", "--porcelain"]).unwrap(),
+            "?? Cargo.lock\n?? DECISIONS.md\n"
+        );
+
+        // The next session's changes are its own.
+        std::fs::write(dir.join("b.txt"), "three\n").unwrap();
+        let second = snapshot(&dir, &scratch).unwrap();
+        let (stat, files) = changes_between(&dir, &scratch, &first, &second, &patch).unwrap();
+        assert_eq!(stat.files, 1);
+        assert_eq!(files, ["b.txt"]);
+        let text = std::fs::read_to_string(&patch).unwrap();
+        assert!(text.contains("+three") && !text.contains("388"), "{text}");
     }
 
     #[test]

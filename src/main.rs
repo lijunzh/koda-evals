@@ -59,6 +59,11 @@ enum Cmd {
     Verify {
         /// Task ids (default: every task).
         tasks: Vec<String>,
+        /// Check the tasks as a variant with this `earlier_trust` runs
+        /// them: every earlier session in this mode (`plan` or `auto`),
+        /// whatever its task says.
+        #[arg(long, value_name = "MODE", value_parser = task::EARLIER_TRUST_MODES)]
+        earlier_trust: Option<String>,
     },
     /// Run every task × variant × model × repeat in a run file.
     Run {
@@ -129,10 +134,13 @@ fn real_main() -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Verify { tasks } => {
+        Cmd::Verify {
+            tasks,
+            earlier_trust,
+        } => {
             let all = task::load_all(&tasks_dir)?;
             let selected = task::select(&all, &tasks, &[])?;
-            let fair = verify::verify(&selected, &koda_repo)?;
+            let fair = verify::verify(&selected, &koda_repo, earlier_trust.as_deref())?;
             Ok(if fair {
                 ExitCode::SUCCESS
             } else {

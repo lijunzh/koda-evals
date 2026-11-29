@@ -10,6 +10,10 @@
 # no file, so a pass there means the task leaks), and the control passes in
 # both arms. The search arm's passes are the measurement. A third arm,
 # search plus the memory pipeline, joins when koda has one.
+# (Added later, and not part of this run: the two arms whose earlier
+# sessions may write, `notes` and `notes-only`, are in
+# flashnext-past-sessions-notes.toml with these two, on a later koda.
+# Neither has been run. This file stays the two-arm run it records.)
 # Local, no API cost; after bin/gpu-check.
 #   bin/serve-gguf flashnext && ./target/release/koda-eval run runs/flashnext-past-sessions.toml
 #

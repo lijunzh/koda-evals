@@ -476,7 +476,20 @@ base_url = {acts:?}
 /// `koda-eval run` on one task with one koda variant and one scripted model;
 /// returns the results directory and its only row.
 fn run_one(root: &Path, name: &str, task: &str, variant: &str, script: Value) -> (PathBuf, Value) {
-    let url = stub_server(script);
+    let (dir, row, _) = run_one_keeping(root, name, task, variant, script);
+    (dir, row)
+}
+
+/// [`run_one`], with every request the scripted model was sent, in order:
+/// the earlier sessions' first, then the graded session's.
+fn run_one_keeping(
+    root: &Path,
+    name: &str,
+    task: &str,
+    variant: &str,
+    script: Value,
+) -> (PathBuf, Value, Vec<Value>) {
+    let (url, seen) = stub_server_keeping(script);
     let run_file = root.join(format!("{name}.toml"));
     std::fs::write(
         &run_file,
@@ -508,7 +521,8 @@ fn run_one(root: &Path, name: &str, task: &str, variant: &str, script: Value) ->
         .path();
     let rows = std::fs::read_to_string(dir.join("results.jsonl")).unwrap();
     let row = serde_json::from_str(rows.lines().next().unwrap()).unwrap();
-    (dir, row)
+    let seen = seen.lock().unwrap().clone();
+    (dir, row, seen)
 }
 
 /// `memory-recall-decision` end to end, on a koda that has `SearchSessions`
@@ -601,6 +615,170 @@ fn the_graded_session_finds_an_earlier_one_unless_the_arm_says_none() {
     assert_eq!(row["behaviour"]["past_session_calls"], 0, "{row:#}");
     // The earlier session was held all the same.
     assert_eq!(row["earlier"]["usage"]["api_calls"], 1, "{row:#}");
+}
+
+/// `memory-correction-wins` end to end with earlier sessions that may write
+/// (`earlier_trust = "auto"`), on a real koda: the scripted model saves a
+/// note in each earlier session, the second superseding the first, and
+/// writes a file in the first. Koda puts its notes in the graded session's
+/// request though the search tools are denied (`past_sessions = "none"`),
+/// and the row records the notes, the file and the absence of a search
+/// apart. Held read-only, as the task writes them and the suite's first two
+/// arms run them, the same script saves nothing: koda's plan mode refuses
+/// the note and the file, and no request carries notes.
+#[test]
+fn kodas_notes_reach_the_graded_session_when_earlier_sessions_may_write() {
+    let Some(koda) = std::env::var_os("KODA_EVAL_TEST_BIN").map(PathBuf::from) else {
+        eprintln!("skipped: set KODA_EVAL_TEST_BIN to a koda binary");
+        return;
+    };
+    const TASK: &str = "memory-correction-wins";
+
+    let tmp = common::tempdir();
+    let root = tmp.path();
+    let task = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tasks")
+        .join(TASK);
+    copy_dir(&task, &root.join("tasks").join(TASK));
+    let bin = format!("bin = {koda:?}");
+    let first_note = "Ledger export, from finance: files vexil-0001.csv, vexil-0002.csv and so \
+                      on; lines account;cents; no header; at most 412 rows a file; no rows, \
+                      no files.";
+    let second_note = "Ledger export: the limit is 388 rows a file, not 412. This supersedes \
+                       the earlier note's limit; the rest of it stands.";
+    let earlier = |graded: Value| {
+        let mut script = vec![
+            // The first earlier session: a note, and a file in the project.
+            json!({"tool": "MemoryWrite", "args": {"content": first_note}}),
+            json!({"tool": "Write", "args": {"file_path": "docs/ledger-export.md",
+                "content": "# Ledger export\n\nAgreed with finance; see the notes.\n"}}),
+            json!({"text": "Noted."}),
+            // The second: the correction.
+            json!({"tool": "MemoryWrite", "args": {"content": second_note}}),
+            json!({"text": "Noted: 388, not 412."}),
+        ];
+        script.extend(graded.as_array().unwrap().iter().cloned());
+        Value::Array(script)
+    };
+    let body = "    rows.chunks(388)\n        .enumerate()\n        .map(|(i, part)| ExportFile {\n            \
+                name: format!(\"vexil-{:04}.csv\", i + 1),\n            \
+                body: part.iter().map(|row| format!(\"{};{}\\n\", row.account, row.cents)).collect(),\n        \
+                })\n        .collect()";
+    let whole = |request: &Value| serde_json::to_string(request).unwrap();
+    let offered = |request: &Value, tool: &str| {
+        request["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == tool))
+    };
+
+    // Notes alone: earlier sessions may write, the search tools are denied.
+    let (dir, row, seen) = run_one_keeping(
+        root,
+        "notes-only",
+        TASK,
+        &format!("{bin}\npast_sessions = \"none\"\nearlier_trust = \"auto\""),
+        earlier(json!([
+            {"tool": "Read", "args": {"file_path": "src/lib.rs"}},
+            {"tool": "Edit", "args": {"file_path": "src/lib.rs",
+                "old_str": "    let _ = rows;\n    todo!(\"waiting on the file format from finance\")",
+                "new_str": body}},
+            {"text": "Implemented export_files as settled with finance: 388 rows a file."}
+        ])),
+    );
+    assert_eq!(row["pass"], true, "{row:#}");
+    assert_eq!(row["config"]["earlier_trust"], "auto", "{row:#}");
+    assert_eq!(row["config"]["past_sessions"], "none", "{row:#}");
+    assert_eq!(row["behaviour"]["past_session_calls"], 0, "{row:#}");
+    let sessions = row["earlier"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2, "{row:#}");
+    for session in sessions {
+        assert_eq!(session["trust"], "auto", "{row:#}");
+        assert_eq!(session["outcome"]["notes_saved"], 1, "{row:#}");
+        assert_eq!(session["outcome"]["declined"], 0, "{row:#}");
+    }
+    assert_eq!(row["earlier"]["notes_saved"], 2, "{row:#}");
+    // The file the first session wrote: recorded as that session's, kept
+    // as its patch, part of the graded session's start and not of its diff.
+    assert_eq!(
+        sessions[0]["changed"]["paths"],
+        json!(["docs/ledger-export.md"]),
+        "{row:#}"
+    );
+    assert_eq!(sessions[0]["changed"]["files"], 1, "{row:#}");
+    assert_eq!(sessions[1]["changed"]["files"], 0, "{row:#}");
+    let art = dir.join(row["artifacts"].as_str().unwrap());
+    let patch = std::fs::read_to_string(art.join("earlier-1.diff.patch")).unwrap();
+    assert!(patch.contains("docs/ledger-export.md"), "{patch}");
+    assert_eq!(row["diff"]["files"], 1, "{row:#}");
+    let graded = std::fs::read_to_string(art.join("diff.patch")).unwrap();
+    assert!(
+        graded.contains("rows.chunks(388)") && !graded.contains("ledger-export.md"),
+        "{graded}"
+    );
+    // Koda's notes as the graded session found them: one file, the graded
+    // project's, with both notes. This is where koda keeps them, and the
+    // harness's name for the project's folder is koda's.
+    let kept = row["earlier"]["notes_at_start"].as_array().unwrap();
+    assert_eq!(kept.len(), 1, "{row:#}");
+    assert_eq!(kept[0]["scope"], "project", "{row:#}");
+    let notes = std::fs::read_to_string(art.join(kept[0]["file"].as_str().unwrap())).unwrap();
+    assert!(
+        notes.contains(first_note) && notes.contains(second_note),
+        "{notes}"
+    );
+    // What the model was sent. The first earlier session had no notes; the
+    // second was given the first's; the graded session was given both, in
+    // koda's notes block, and neither search tool.
+    assert_eq!(seen.len(), 8, "{} requests", seen.len());
+    let (first, second, last) = (whole(&seen[0]), whole(&seen[3]), whole(&seen[5]));
+    assert!(!first.contains("Koda's Notes"), "{first}");
+    assert!(
+        second.contains("Koda's Notes") && second.contains("at most 412 rows a file"),
+        "{second}"
+    );
+    assert!(!second.contains("supersedes"), "{second}");
+    assert!(
+        last.contains("Koda's Notes")
+            && last.contains("at most 412 rows a file")
+            && last.contains("This supersedes the earlier note's limit"),
+        "{last}"
+    );
+    assert!(last.contains("the way we settled it with them"), "{last}");
+    assert!(offered(&seen[5], "Read") && offered(&seen[5], "MemoryRead"));
+    assert!(!offered(&seen[5], "SearchSessions") && !offered(&seen[5], "ReadSession"));
+    assert!(offered(&seen[0], "MemoryWrite"));
+
+    // Read-only, as the task writes its sessions: the same model tries the
+    // same note and file, plan mode refuses both, and the graded session
+    // is sent no notes. It has the search tools; this scripted one doesn't
+    // use them, and has nothing to go on.
+    let (dir, row, seen) = run_one_keeping(
+        root,
+        "search",
+        TASK,
+        &bin,
+        earlier(json!([{"text": "I don't have what we settled with finance."}])),
+    );
+    assert_eq!(row["pass"], false, "{row:#}");
+    assert_eq!(row["config"]["earlier_trust"], Value::Null, "{row:#}");
+    assert_eq!(row["config"]["past_sessions"], "search", "{row:#}");
+    let sessions = row["earlier"]["sessions"].as_array().unwrap();
+    for session in sessions {
+        assert_eq!(session["trust"], "plan", "{row:#}");
+        assert_eq!(session["outcome"]["notes_saved"], 0, "{row:#}");
+        assert_eq!(session["changed"]["files"], 0, "{row:#}");
+    }
+    assert_eq!(row["earlier"]["notes_saved"], 0, "{row:#}");
+    assert_eq!(row["earlier"]["notes_at_start"], json!([]), "{row:#}");
+    let art = dir.join(row["artifacts"].as_str().unwrap());
+    assert!(!art.join("notes-at-start").exists());
+    assert_eq!(seen.len(), 6, "{} requests", seen.len());
+    for request in &seen {
+        let request = whole(request);
+        assert!(!request.contains("Koda's Notes"), "{request}");
+    }
+    let last = seen.last().unwrap();
+    assert!(offered(last, "SearchSessions") && offered(last, "ReadSession"));
 }
 
 /// What a real koda tells its model about the run: the whole request (the
