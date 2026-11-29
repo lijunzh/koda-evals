@@ -235,13 +235,18 @@ fn a_run_from_before_the_protocol_keeps_its_pass() {
 
 /// A `PATH` whose `ps` fails once, the first time it runs after `trigger`
 /// exists.
+///
+/// The shell stubs here claim a file with `set -C` (an exclusive create, done
+/// by the shell itself), never with `mkdir`: the uutils `mkdir` that Ubuntu
+/// 26.04 ships lets two racing calls both succeed, about one race in ten, and
+/// on CI that let both runs take one lock.
 fn flaky_ps(root: &Path, trigger: &Path) -> String {
     let bin = root.join("flaky-ps");
     std::fs::create_dir(&bin).unwrap();
     let path = std::env::var("PATH").unwrap();
     let ps = format!(
         "#!/bin/sh\n\
-         if [ -e '{}' ] && mkdir '{}' 2>/dev/null; then\n\
+         if [ -e '{}' ] && (set -C; : > '{}') 2>/dev/null; then\n\
          echo 'not allowed' >&2\n\
          exit 1\n\
          fi\n\
@@ -320,7 +325,7 @@ fn a_failed_cleanup_stops_parallel_workers_before_they_grade() {
     let koda = format!(
         "#!/bin/sh\n\
          if [ \"$1\" = --version ]; then echo 'koda 9.9.9'; exit 0; fi\n\
-         if mkdir '{}' 2>/dev/null; then touch '{}'; else\n\
+         if (set -C; : > '{}') 2>/dev/null; then touch '{}'; else\n\
          n=0; while [ ! -e '{}' ] && [ $n -lt 250 ]; do sleep 0.1; n=$((n + 1)); done\n\
          fi\n\
          cat '{CAPTURED}'\n",
@@ -390,7 +395,7 @@ fn a_run_graded_while_a_cleanup_fails_is_not_scored() {
     let koda = format!(
         "#!/bin/sh\n\
          if [ \"$1\" = --version ]; then echo 'koda 9.9.9'; exit 0; fi\n\
-         if ! mkdir '{}' 2>/dev/null; then\n\
+         if ! (set -C; : > '{}') 2>/dev/null; then\n\
          n=0; while [ ! -e '{}' ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done\n\
          fi\n\
          cat '{CAPTURED}'\n",
