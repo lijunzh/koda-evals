@@ -721,13 +721,22 @@ mod tests {
     }
 
     /// Every file under `dir`, `.git` included, with its size, a hash of
-    /// its bytes and its modification time.
+    /// its bytes and its modification time. Lock files aren't listed: they
+    /// are git's, and come and go by themselves.
     fn everything_in(dir: &Path) -> Vec<(PathBuf, usize, u64, SystemTime)> {
         use std::hash::{Hash, Hasher};
         fn walk(dir: &Path, out: &mut Vec<(PathBuf, usize, u64, SystemTime)>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let entry = entry.unwrap();
-                if entry.file_type().unwrap().is_dir() {
+                // Git's own background upkeep after a commit holds a lock
+                // file for a moment (`objects/maintenance.lock`).
+                if entry.path().extension().is_some_and(|e| e == "lock") {
+                    continue;
+                }
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
                     walk(&entry.path(), out);
                 } else {
                     let changed = entry.metadata().unwrap().modified().unwrap();
@@ -759,6 +768,9 @@ mod tests {
         let dir = tmp.path().join("project");
         materialize_folder(&src, &dir).unwrap();
         let scratch = tmp.path().join("scratch");
+        // This test's own commit below starts none of git's upkeep.
+        git(&dir, &["config", "maintenance.auto", "false"]).unwrap();
+        git(&dir, &["config", "gc.auto", "0"]).unwrap();
 
         let untouched = everything_in(&dir);
         let start = snapshot(&dir, &scratch).unwrap();
