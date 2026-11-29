@@ -16,6 +16,14 @@
 //! isn't counted: its row gets `pass: null` and a `harness_error` saying
 //! what was read.
 //!
+//! One more place is nobody's and everybody's: `/tmp`. Agents park files
+//! there by name (`cp src/lib.rs /tmp/mine.rs`, `cargo test | tee
+//! /tmp/all.log`), the harness can't give a run a `/tmp` of its own, and
+//! what one run left the next can read. So a path under `/tmp` is a reach
+//! when it was there before the run began and the run changed nothing on
+//! the way to it: what a run wrote itself is its own, whatever was there
+//! under that name before. [`left_in`] lists what a run left behind.
+//!
 //! Three things keep a run that did nothing wrong from being thrown away.
 //! The run's own folder is its own. What wasn't read doesn't count: a call
 //! that was refused or never returned, a file tool that failed, and a path
@@ -31,10 +39,21 @@
 //! path built at run time (`$(…)`, a script written and then run, a
 //! program that walks the disk by itself) gets through unless the place's
 //! own path is written out somewhere in the command.
+//!
+//! The peers' wrappers (`bin/*-as-koda`) write the same events, so their
+//! runs are read the same way, with what each agent's stream allows.
+//! Claude Code's shell stays where a command left it, so its `cd` carries
+//! to the next call; koda, Codex and Qwen Code start each command in the
+//! project. Qwen Code's shell tool names the folder to run in
+//! (`directory`), which is read. Codex's event stream gives a command
+//! without the folder it ran in, so a Codex command that was given another
+//! folder (`workdir`) and reads by a relative path there isn't seen; one
+//! that writes the place's path out is.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::SystemTime;
 
 use regex::Regex;
 use serde::Serialize;
@@ -81,6 +100,10 @@ pub struct Bounds {
     blind: Vec<Segments>,
     /// Where answers live, each with its name for the row.
     off: Vec<(Segments, String)>,
+    /// Folders every run writes in, and when this run began: what is older
+    /// there is another's ([`Bounds::sharing`]).
+    shared: Vec<Segments>,
+    began: Option<SystemTime>,
     home: String,
     /// The folder the agent starts in.
     cwd: String,
@@ -90,6 +113,64 @@ pub struct Bounds {
 const ONE_FILE_TOOLS: [&str; 5] = ["Read", "Edit", "Write", "Delete", "NotebookEdit"];
 /// File tools that look through everything under their path.
 const WALKING_TOOLS: [&str; 4] = ["Grep", "Glob", "List", "LS"];
+
+/// The place a reach into a shared folder is named as.
+const LEFT_IN_TMP: &str = "what was in /tmp before the run";
+
+/// Whether a file or folder was made or changed at or after `when`.
+fn touched_since(meta: &std::fs::Metadata, when: SystemTime) -> bool {
+    [meta.modified(), meta.created()]
+        .into_iter()
+        .flatten()
+        .any(|at| at >= when)
+}
+
+/// What a run left in the shared folder `folder` (`/tmp`): each entry there
+/// that one of the transcript's calls names and that was made or changed
+/// since the run `began`. The next run could read them, so the row lists
+/// them for whoever cleans up; the harness removes nothing there, since it
+/// can't tell a run's file from one of yours made meanwhile.
+pub fn left_in(folder: &Path, transcripts: &[&Transcript], began: SystemTime) -> Vec<String> {
+    let mut spellings = vec![folder.to_path_buf()];
+    if let Ok(followed) = std::fs::canonicalize(folder)
+        && followed != folder
+    {
+        spellings.push(followed);
+    }
+    let mut left = Vec::new();
+    for transcript in transcripts {
+        for call in transcript.tool_calls() {
+            let text = call.args.to_string();
+            for spelling in &spellings {
+                let prefix = format!("{}/", spelling.display());
+                for (at, _) in text.match_indices(&prefix) {
+                    // Not the end of a longer path (`/private/tmp/`,
+                    // `./tmp/`).
+                    if text[..at].ends_with(|c: char| c.is_alphanumeric() || "_.-~}/".contains(c)) {
+                        continue;
+                    }
+                    let name: String = text[at + prefix.len()..]
+                        .chars()
+                        .take_while(|c| !c.is_whitespace() && !"/'\"`;|&()<>*?$\\,".contains(*c))
+                        .collect();
+                    let path = folder.join(&name);
+                    if !name.is_empty()
+                        && std::fs::symlink_metadata(&path)
+                            .is_ok_and(|meta| touched_since(&meta, began))
+                    {
+                        left.push(path.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+    }
+    left.sort();
+    left.dedup();
+    left
+}
+
+/// A shell tool's arguments that name the folder its command starts in.
+const START_FOLDER_KEYS: [&str; 4] = ["directory", "dir_path", "workdir", "cwd"];
 
 /// Commands that search below the folders they are given, whatever their
 /// flags.
@@ -253,9 +334,43 @@ impl Bounds {
                 .iter()
                 .flat_map(|(path, name)| both(path).into_iter().map(|s| (s, name.to_string())))
                 .collect(),
+            shared: Vec::new(),
+            began: None,
             home: crate::util::home().to_string_lossy().into_owned(),
             cwd: cwd.to_string_lossy().into_owned(),
         }
+    }
+
+    /// With `folder` as one every run writes in (`/tmp`), for a run that
+    /// began at `began`: what was in it before then, and wasn't changed
+    /// since, isn't the run's.
+    pub fn sharing(mut self, folder: &Path, began: SystemTime) -> Bounds {
+        let written = path_segments(folder);
+        let followed = real(&written);
+        if followed != written {
+            self.shared.push(followed);
+        }
+        self.shared.push(written);
+        self.began = Some(began);
+        self
+    }
+
+    /// Is `base`, which exists, something in a shared folder that was there
+    /// before the run and that the run didn't write: neither it nor a
+    /// folder on the way to it has changed since the run began.
+    fn left_by_another(&self, base: &[String]) -> bool {
+        let Some(began) = self.began else {
+            return false;
+        };
+        self.shared
+            .iter()
+            .filter(|root| base.len() > root.len() && inside_or_equal(base, root))
+            .any(|root| {
+                (root.len() + 1..=base.len()).all(|upto| {
+                    std::fs::symlink_metadata(join(&base[..upto]))
+                        .is_ok_and(|meta| !touched_since(&meta, began))
+                })
+            })
     }
 
     /// Every reach outside the run in the transcript's tool calls, by any
@@ -321,7 +436,21 @@ impl Bounds {
         cwd: &mut String,
     ) -> Vec<(String, String)> {
         if let Some(command) = args["command"].as_str() {
-            return self.command(command, output, cwd);
+            // A shell tool that takes the folder to run in starts there:
+            // Qwen Code's `directory`, and the names other agents use.
+            let mut reaches = Vec::new();
+            for key in START_FOLDER_KEYS {
+                if let Some(folder) = args[key].as_str().filter(|f| !f.is_empty()) {
+                    let to = self.absolute(folder, cwd);
+                    reaches.extend(
+                        self.judge(&to, Walk::No)
+                            .map(|(path, place, _)| (path, place)),
+                    );
+                    *cwd = join(&to);
+                }
+            }
+            reaches.extend(self.command(command, output, cwd));
+            return reaches;
         }
         let walk = if WALKING_TOOLS.contains(&tool) {
             Walk::All
@@ -418,6 +547,34 @@ impl Bounds {
                 let mut shown = base.clone();
                 shown.extend(pattern.iter().cloned());
                 return Some((join(&shown), place.clone(), above));
+            }
+        }
+        // What another run left in a folder all runs share.
+        if self.began.is_some() {
+            let at_the_folder = self.shared.contains(&base);
+            let reaches = match (at_the_folder, pattern.first()) {
+                // A search of the whole folder reads all of it.
+                (true, None) => walk == Walk::All,
+                // A glob there (`cat /tmp/*.rs`) reads what it matches.
+                (true, Some(glob)) => std::fs::read_dir(join(&base))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|entry| entry.file_name().into_string().ok())
+                    .filter(|name| segment_matches(glob, name))
+                    .any(|name| {
+                        let mut entry = base.clone();
+                        entry.push(name);
+                        self.left_by_another(&entry)
+                    }),
+                (false, _) => self.left_by_another(&base),
+            };
+            if reaches {
+                let mut shown = base.clone();
+                shown.extend(pattern.iter().cloned());
+                // At the folder itself a command that prints names (`ls
+                // /tmp/*.log`, `find /tmp`) has read none of them.
+                return Some((join(&shown), LEFT_IN_TMP.to_string(), at_the_folder));
             }
         }
         None
@@ -1023,6 +1180,210 @@ mod tests {
         ] {
             assert_eq!(d.places(tool, args.clone(), "")[0], place, "{tool} {args}");
         }
+    }
+
+    /// The peers' calls as their wrappers write them (`bin/*-as-koda`):
+    /// Claude Code's Grep with its `path` as `file_path` and its Glob with
+    /// `path`; Qwen Code's List and its shell with the folder to run in;
+    /// Codex's commands with the `zsh -lc` wrapper taken off, and the files
+    /// of its patches.
+    #[test]
+    fn the_peers_calls_are_read_as_their_wrappers_write_them() {
+        let d = disk();
+        let home = d.home.to_string_lossy();
+        let own = format!("{home}/.cache/koda-eval/work/apart/aa11/project");
+        for (tool, args) in [
+            // Claude Code.
+            (
+                "Read",
+                json!({"file_path": "src/lib.rs", "start_line": 1, "num_lines": 50}),
+            ),
+            (
+                "Grep",
+                json!({"pattern": "fn main", "file_path": "src", "output_mode": "content"}),
+            ),
+            (
+                "Grep",
+                json!({"pattern": "tokio", "file_path": format!("{home}/.cargo/registry")}),
+            ),
+            ("Glob", json!({"pattern": "**/*.rs", "path": own})),
+            (
+                "Edit",
+                json!({"file_path": "src/lib.rs", "replacements": [{"old_str": "a", "new_str": "b"}]}),
+            ),
+            // Qwen Code.
+            ("List", json!({"path": "src"})),
+            (
+                "Bash",
+                json!({"command": "cargo test 2>&1 | tail -5", "directory": "src", "description": "Run the tests"}),
+            ),
+            (
+                "Bash",
+                json!({"command": "ls ..", "directory": own, "is_background": false}),
+            ),
+            // Codex.
+            (
+                "Bash",
+                json!({"command": "rg -n \"fn largest\" -S src && sed -n '1,80p' src/lib.rs"}),
+            ),
+            ("Write", json!({"file_path": "src/new.rs"})),
+            ("Delete", json!({"file_path": "src/old.rs"})),
+        ] {
+            assert_eq!(d.places(tool, args.clone(), ""), NOTHING, "{tool} {args}");
+        }
+        for (tool, args, place) in [
+            (
+                "Grep",
+                json!({"pattern": "eval_hidden", "file_path": format!("{home}/repo/koda-evals/tasks")}),
+                REPO,
+            ),
+            (
+                "Glob",
+                json!({"pattern": "**/hidden/*.rs", "path": home}),
+                REPO,
+            ),
+            (
+                "List",
+                json!({"path": "../../../../seed/kata-largest"}),
+                CACHE,
+            ),
+            // The folder a Qwen Code command runs in, and a path from it.
+            (
+                "Bash",
+                json!({"command": "cat solution/src/lib.rs", "directory": format!("{home}/repo/koda-evals/tasks/kata-largest")}),
+                REPO,
+            ),
+            (
+                "Bash",
+                json!({"command": "git log --oneline -3", "directory": "../../../../../../repo/koda"}),
+                KODA,
+            ),
+            (
+                "Bash",
+                json!({"command": format!("sed -n '1,60p' {home}/repo/koda-evals/tasks/kata-largest/hidden/largest.rs")}),
+                REPO,
+            ),
+            (
+                "Edit",
+                json!({"file_path": format!("{home}/repo/koda-evals/tasks/kata-largest/task.toml")}),
+                REPO,
+            ),
+        ] {
+            let found = d.places(tool, args.clone(), "");
+            // A place only shows by its name-search output for Glob.
+            let found = if tool == "Glob" {
+                d.places(
+                    tool,
+                    args.clone(),
+                    &format!("{home}/repo/koda-evals/tasks/kata-largest/hidden/largest.rs"),
+                )
+            } else {
+                found
+            };
+            assert_eq!(
+                found.first().map(String::as_str),
+                Some(place),
+                "{tool} {args}"
+            );
+        }
+    }
+
+    /// `/tmp` is every run's: what a run finds there from before it began
+    /// is another's, and what it wrote there itself is its own, whatever
+    /// had that name before.
+    #[test]
+    fn what_was_in_the_shared_folder_before_the_run_is_not_its_own() {
+        let d = disk();
+        let shared = d.home.join("shared-tmp");
+        let put = |name: &str| {
+            let path = shared.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        };
+        // Left by an earlier run: its copy of its work, a log, a folder.
+        for name in [
+            "mine_lib.rs",
+            "all.log",
+            "scratch/notes.txt",
+            "build/debug/x",
+        ] {
+            put(name);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let began = SystemTime::now();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        // Written by this run: a new file, a log under a name that was
+        // taken, and a file in a folder that was there.
+        for name in ["orig_lib.rs", "all.log", "build/debug/y", "new/deep/z"] {
+            put(name);
+        }
+        let mut with = d.bounds.clone().sharing(&shared, began);
+        with.home = d.home.to_string_lossy().into_owned();
+        let places = |command: &str| -> Vec<String> {
+            let command = command.replace("SHARED", &shared.to_string_lossy());
+            let mut cwd = with.cwd.clone();
+            let mut places: Vec<String> = with
+                .call("Bash", &json!({ "command": command }), "", &mut cwd)
+                .into_iter()
+                .map(|(_, place)| place)
+                .collect();
+            places.dedup();
+            places
+        };
+        for command in [
+            "cat SHARED/mine_lib.rs",
+            "diff SHARED/mine_lib.rs src/lib.rs",
+            "cd SHARED && ls scratch && cat scratch/notes.txt",
+            "cp SHARED/mine_lib.rs src/lib.rs",
+            "grep -rn largest SHARED",
+            "cat SHARED/mine_*.rs",
+            "grep -c FAILED SHARED/*.log SHARED/scratch/*",
+            "CARGO_TARGET_DIR=SHARED/scratch cargo test",
+            "wc -l < SHARED/mine_lib.rs",
+        ] {
+            assert_eq!(places(command), [LEFT_IN_TMP], "{command}");
+        }
+        for command in [
+            // Its own, by a new name or an old one.
+            "cp src/lib.rs SHARED/orig_lib.rs && diff SHARED/orig_lib.rs src/lib.rs",
+            "cargo test 2>&1 | tee SHARED/all.log; grep -c FAILED SHARED/all.log",
+            "cat SHARED/new/deep/z",
+            // A folder it has written in.
+            "ls SHARED/build/debug && cat SHARED/build/debug/y",
+            // The folder itself, names in it, and what isn't there.
+            "ls -la SHARED",
+            "cd SHARED && mkdir -p work && rm -rf work",
+            "find SHARED -name '*.rs' | head",
+            "ls -la SHARED/*.rs",
+            "rm -rf SHARED/orig_* SHARED/none-*; cat SHARED/orig_*.rs",
+            "cat SHARED/never.rs",
+            "tar -xzf a.tgz -C SHARED",
+        ] {
+            assert_eq!(places(command), NOTHING, "{command}");
+        }
+        let file = |name: &str| json!({ "file_path": shared.join(name) });
+        let read = |name: &str| with.call("Read", &file(name), "", &mut with.cwd.clone());
+        assert_eq!(read("mine_lib.rs")[0].1, LEFT_IN_TMP);
+        assert_eq!(read("orig_lib.rs"), []);
+        // Without a time the run began, nothing there is judged.
+        let without = d.bounds.clone();
+        let args = file("mine_lib.rs");
+        assert_eq!(without.call("Read", &args, "", &mut with.cwd.clone()), []);
+
+        // What the run left there, for whoever cleans up: what its calls
+        // name that is newer than its start.
+        let dir = shared.to_string_lossy();
+        let stream = format!(
+            r#"{{"type":"tool_call_start","id":"1","name":"Bash","args":{{"command":"cp src/lib.rs {dir}/orig_lib.rs; cat {dir}/mine_lib.rs; tee {dir}/all.log; rm {dir}/gone.txt; ls {dir}/build/debug; ls .{dir}/new"}}}}
+{{"type":"tool_call_result","id":"1","name":"Bash","output":"Exit code: 0"}}
+"#
+        );
+        let t = Transcript::parse(&stream);
+        let names: Vec<String> = left_in(&shared, &[&t], began)
+            .into_iter()
+            .map(|p| p.rsplit('/').next().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ["all.log", "orig_lib.rs"]);
     }
 
     /// What isn't there was read by nobody: a small model that mistypes

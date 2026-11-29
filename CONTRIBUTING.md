@@ -100,14 +100,39 @@ as public regression measurements.
 
 ## What a run can see
 
-An agent reads its surroundings, so a harness change must not put anything
-there that says which run it is or holds an answer: no task id, variant or
-model in a path, an argument or an environment value; nothing built from a
-solution or a hidden test in the project; no way to list another run. The
-README's [What a run can see](README.md#what-a-run-can-see) has the rules
-and what is checked after a run; `tests/apart.rs` pins them with a stand-in
-agent that writes down what it was given, and `mock_e2e` checks what a real
-koda shows its model.
+An agent reads its surroundings, and what it finds there changes what a run
+measures. So a run is given a folder and nothing that says what it is:
+
+- **It sees** its project at `~/.cache/koda-eval/work/apart/<16 hex
+  digits>/project`, its own config directory beside it, and in the project's
+  `target/` a build of the task's start state. It runs as you, so it can also
+  read most of your disk.
+- **It doesn't see** which run, task, variant, model or repeat it is (not in
+  a path, an argument, an environment value or the project's history),
+  anything built from a solution or a hidden test, or any other run: the
+  folders around its own can't be listed.
+- **What can't be hidden is checked afterwards.** This repository and the
+  koda checkout in every worktree, the rest of the harness's cache, and what
+  was in `/tmp` before the run: a run whose tool calls reached one isn't
+  counted (`pass: null`, with a `harness_error` that says what was read).
+
+A harness change must keep it so: no task id, variant or model in a path,
+an argument or an environment value; nothing built from a solution or a
+hidden test in the project; no way to list another run. A new task must not
+depend on its id or its folder being visible. The README's
+[What a run can see](README.md#what-a-run-can-see) has the rules, what the
+check can't see and why each exists; `tests/apart.rs` pins them with a
+stand-in agent that writes down what it was given, the tests in
+`src/outside.rs` pin the check on calls taken from real runs, and
+`mock_e2e` checks what a real koda shows its model.
+
+**Results from before 2026-11-29 aren't comparable where a task was
+exposed.** Every task's path named the run, the task, the variant and the
+model. Every task cargo builds (the Rust katas and the history tasks; not
+the Python and Markdown ones) started with a build directory that held the
+solved stage's test binary. Runs side by side or left behind (`--jobs`,
+`--keep-work`, a crash) could be found from one another. Say so when a PR
+compares a new row with an old one, and don't put the two in one pass rate.
 
 ## Running someone else's task
 

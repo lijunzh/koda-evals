@@ -38,6 +38,10 @@ const DEFAULT_BUILD: &str = "cargo test --no-run";
 /// directory, never has to.
 const MIN_BUILD_SECS: u64 = 1800;
 
+/// What `run` and `verify` say of a task that has no seed.
+pub const COLD: &str = "no seed (no Cargo.toml at the project's root): \
+                        its runs start with an empty build directory";
+
 /// The file that says a seed is complete, with how it was built.
 const BUILT: &str = "built";
 

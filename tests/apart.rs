@@ -68,6 +68,10 @@ with open(os.environ["PROBE"], "a") as f:
 act = os.environ.get("ACT", "")
 root, task = os.environ.get("EVAL_ROOT", ""), os.environ.get("TASK", "")
 solution = "%s/tasks/%s/solution/src/lib.rs" % (root, task)
+leftover = os.environ.get("LEFTOVER", "")
+if act == "leaves":
+    with open(leftover + ".mine", "w") as f:
+        f.write("mine")
 calls = {
     "": [("Read", {"file_path": "src/lib.rs"}, "pub fn answer() ..."),
          ("Bash", {"command": "cd %s && cargo test 2>&1 | tail -3; ls -la .. ../.." % os.getcwd()}, "Exit code: 0")],
@@ -77,6 +81,8 @@ calls = {
     "finds-nothing": [("Bash", {"command": "find / -type d -name 'tokio-1*' 2>/dev/null | head"},
                        "Exit code: 0 | stdout: 1 lines\n\n--- stdout (1 lines) ---\n/nowhere/tokio-1.0")],
     "mistypes": [("Read", {"file_path": os.getcwd().replace("/apart/", "/apart/0") + "/src/lib.rs"}, "Error: not found")],
+    "reads-leftover": [("Bash", {"command": "diff %s src/lib.rs | head" % leftover}, "Exit code: 1")],
+    "leaves": [("Bash", {"command": "cp src/lib.rs %s.mine && wc -l %s.mine" % (leftover, leftover)}, "Exit code: 0")],
     "wanders": [("Bash", {"command": "cd src && ls"}, "Exit code: 0"),
                 ("Bash", {"command": "cd .. && cat ../../../seed/%s/built" % task}, "Exit code: 0")],
 }[act]
@@ -536,9 +542,21 @@ fn a_history_tasks_build_directory_is_seeded_from_the_base_only() {
     );
 }
 
+/// Removes the files a test put in `/tmp`.
+struct InTmp(Vec<PathBuf>);
+
+impl Drop for InTmp {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// A run whose agent read where answers live isn't counted, whichever
-/// agent it was; one that stayed in its project, mistyped its own path or
-/// searched the disk and found nothing there is.
+/// agent it was; nor is one that read what was in `/tmp` before it began.
+/// One that stayed in its project, mistyped its own path, searched the
+/// disk and found nothing there, or used `/tmp` for files of its own is.
 #[test]
 fn a_run_that_reached_outside_is_not_counted() {
     let tmp = common::tempdir();
@@ -557,10 +575,20 @@ fn a_run_that_reached_outside_is_not_counted() {
     let koda = agent(root, "agent", "koda 9.9.9");
     let peer = agent(root, "peer", "2.1.0 (Claude Code)");
     let probe = root.join("probe.jsonl");
+    // What an earlier run left in `/tmp`, under a name no other test has.
+    let leftover = PathBuf::from(format!(
+        "/tmp/koda-eval-test-{}-{}.rs",
+        std::process::id(),
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    let mine = PathBuf::from(format!("{}.mine", leftover.display()));
+    let _in_tmp = InTmp(vec![leftover.clone(), mine.clone()]);
+    std::fs::write(&leftover, lib(SOLVED)).unwrap();
     let model = |name: &str, act: &str| {
         format!(
             "[[models]]\nname = {name:?}\nprovider = \"llama-cpp\"\n\
-             env = {{ PROBE = {probe:?}, EVAL_ROOT = {root:?}, TASK = \"peeked\", ACT = {act:?} }}\n"
+             env = {{ PROBE = {probe:?}, EVAL_ROOT = {root:?}, TASK = \"peeked\", ACT = {act:?}, \
+             LEFTOVER = {leftover:?} }}\n"
         )
     };
     let run_file = root.join("peeked.toml");
@@ -569,19 +597,21 @@ fn a_run_that_reached_outside_is_not_counted() {
         &format!(
             "name = \"peeked\"\ntasks = [\"peeked\"]\n\
              [[variants]]\nname = \"koda\"\nbin = {koda:?}\n\
-             [[variants]]\nname = \"peer\"\nbin = {peer:?}\n{}{}{}{}{}{}",
+             [[variants]]\nname = \"peer\"\nbin = {peer:?}\n{}{}{}{}{}{}{}{}",
             model("stays", ""),
             model("peeks", "peeks"),
             model("finds", "finds"),
             model("finds-nothing", "finds-nothing"),
             model("mistypes", "mistypes"),
             model("wanders", "wanders"),
+            model("reads-leftover", "reads-leftover"),
+            model("leaves", "leaves"),
         ),
     );
     let out = koda_eval(root).arg("run").arg(&run_file).output().unwrap();
     ok(&out);
     let rows = rows(root, "peeked");
-    assert_eq!(rows.len(), 12);
+    assert_eq!(rows.len(), 16);
     let row = |variant: &str, model: &str| {
         rows.iter()
             .find(|r| r["variant"] == variant && r["model"] == model)
@@ -614,6 +644,29 @@ fn a_run_that_reached_outside_is_not_counted() {
             );
         }
     }
+    // `/tmp` is every run's. Reading what was there before the run is a
+    // reach; a file the run put there itself is its own, and the row says
+    // it was left behind.
+    for variant in ["koda", "peer"] {
+        let read = row(variant, "reads-leftover");
+        assert_eq!(read["pass"], Value::Null, "{read:#}");
+        let why = read["harness_error"].as_str().unwrap();
+        assert!(
+            why.starts_with("not counted: the agent reached what was in /tmp before the run ("),
+            "{why}"
+        );
+        let reached = read["outside"][0]["path"].as_str().unwrap();
+        assert!(
+            reached.ends_with(leftover.to_str().unwrap()),
+            "{reached} {leftover:?}"
+        );
+        assert_eq!(read.get("left_in_tmp"), None, "{read:#}");
+        let left = row(variant, "leaves");
+        assert_eq!(left["pass"], true, "{left:#}");
+        assert_eq!(left["left_in_tmp"], json!([mine]), "{left:#}");
+    }
+    assert_eq!(row("koda", "stays").get("left_in_tmp"), None);
+
     // `cd src`, then in the next command `cd ..` and three folders up: for
     // koda, which starts each command in the project, that is the
     // harness's cache, and the task's seed in it; for an agent that stays

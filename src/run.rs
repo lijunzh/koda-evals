@@ -197,6 +197,15 @@ impl Built {
     fn is_koda(&self) -> bool {
         self.version.starts_with("koda ")
     }
+
+    /// Whether the agent's shell stays in the folder a command left it in,
+    /// which decides what a relative path in its next command means
+    /// (`outside.rs`). Claude Code's does. Koda starts every command in the
+    /// project, and so do Codex and Qwen Code, whose shell tools take the
+    /// folder to run in with each call.
+    fn keeps_cwd(&self) -> bool {
+        self.version.contains("Claude Code")
+    }
 }
 
 /// Refuse what can't be run fairly: an arm, or a task that starts with
@@ -424,7 +433,9 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
     let off_limits = places_off_limits(opts);
     // Each task's seed build, made from its start state if it never was.
     for task in &tasks {
-        crate::seed::ensure(task, &opts.koda_repo)?;
+        if crate::seed::ensure(task, &opts.koda_repo)?.is_none() {
+            eprintln!("{}: {}", task.id(), crate::seed::COLD);
+        }
     }
     let mut results = File::create(out.join("results.jsonl"))?;
 
@@ -553,31 +564,47 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
 }
 
 /// Where answers live that a run's agent can reach and the harness can't
-/// hide (`outside.rs`): this repository, in every checkout of it, with the
-/// tasks' solutions and hidden tests and earlier runs' results; the
-/// harness's cache; and the koda checkout, whose history has every history
-/// task's fix.
+/// hide (`outside.rs`): this repository, with the tasks' solutions and
+/// hidden tests and earlier runs' results; the harness's cache; and the koda
+/// checkout, whose history has every history task's fix. A repository's
+/// other worktrees are the same repository at another path, so each counts
+/// with it.
 fn places_off_limits(opts: &Options) -> Vec<(PathBuf, &'static str)> {
-    let mut places = vec![(opts.root.clone(), "the eval repository")];
-    // Its other worktrees are the same repository at another path.
-    let listed = Command::new("git")
-        .arg("-C")
-        .arg(&opts.root)
-        .args(["worktree", "list", "--porcelain"])
-        .output();
-    if let Ok(out) = listed {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if let Some(path) = line.strip_prefix("worktree ") {
-                let path = PathBuf::from(path);
-                if !places.iter().any(|(p, _)| *p == path) {
-                    places.push((path, "the eval repository"));
-                }
-            }
+    let mut places: Vec<(PathBuf, &'static str)> = Vec::new();
+    let mut add = |path: PathBuf, name: &'static str| {
+        if !places.iter().any(|(p, _)| *p == path) {
+            places.push((path, name));
+        }
+    };
+    for (repo, name) in [
+        (&opts.root, "the eval repository"),
+        (&opts.koda_repo, "the koda checkout"),
+    ] {
+        add(repo.clone(), name);
+        for worktree in worktrees(repo) {
+            add(worktree, name);
         }
     }
-    places.push((util::cache_dir(), "the harness cache"));
-    places.push((opts.koda_repo.clone(), "the koda checkout"));
+    add(util::cache_dir(), "the harness cache");
     places
+}
+
+/// Every worktree of the repository `repo` is in, as git lists them; none
+/// when it isn't a repository.
+fn worktrees(repo: &Path) -> Vec<PathBuf> {
+    let listed = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["worktree", "list", "--porcelain"])
+        .output();
+    let Ok(out) = listed else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// One task × variant × model × repeat, with its directories decided.
@@ -619,6 +646,7 @@ impl Job<'_> {
             bin: &self.variant.bin,
             args: &self.variant.args,
             past_sessions: self.variant.is_koda().then_some(self.variant.past_sessions),
+            keeps_cwd: self.variant.keeps_cwd(),
             model: self.model,
             repeat: self.repeat,
             art: &self.art,
@@ -703,6 +731,9 @@ struct RunOne<'a> {
     /// The variant's past-sessions arm; `None` for a peer's wrapper, which
     /// has no such thing.
     past_sessions: Option<PastSessions>,
+    /// Whether the agent's shell stays where a command left it
+    /// ([`Built::keeps_cwd`]).
+    keeps_cwd: bool,
     model: &'a Model,
     repeat: u32,
     art: &'a Path,
@@ -915,6 +946,8 @@ impl RunOne<'_> {
 
     fn run(&self) -> Result<Value> {
         let task = self.task;
+        // What is in `/tmp` from before now isn't this run's.
+        let began = std::time::SystemTime::now();
         let project = self.work.join("project");
         let config = self.work.join("config");
         std::fs::create_dir_all(&config)?;
@@ -1054,11 +1087,13 @@ impl RunOne<'_> {
         // What the agent reached that isn't its run's: a row that read where
         // answers live says nothing about the agent's work.
         let blind = util::sealed_folders();
-        // Only koda starts every command in the project.
-        let keeps_cwd = self.past_sessions.is_none();
-        let bounds =
-            |cwd: &Path| crate::outside::Bounds::new(self.work, cwd, &blind, self.off_limits);
-        let mut outside = bounds(&project).scan(&transcript, keeps_cwd);
+        let shared = Path::new(SHARED_TMP);
+        let bounds = |cwd: &Path| {
+            crate::outside::Bounds::new(self.work, cwd, &blind, self.off_limits)
+                .sharing(shared, began)
+        };
+        let mut outside = bounds(&project).scan(&transcript, self.keeps_cwd);
+        let mut held_before = Vec::new();
         // The earlier sessions' agents looked around too, and what one of
         // them found it may have said where the graded session reads. Their
         // streams are koda's protocol, which the same reader takes.
@@ -1075,6 +1110,15 @@ impl RunOne<'_> {
                 r.earlier = Some(i + 1);
                 r
             }));
+            held_before.push(held);
+        }
+        // What the run left where the next one can read it: listed, not
+        // removed (`outside::left_in`).
+        let mut all: Vec<&Transcript> = held_before.iter().collect();
+        all.push(&transcript);
+        let left = crate::outside::left_in(shared, &all, began);
+        if !left.is_empty() {
+            row["left_in_tmp"] = json!(left);
         }
         if let Some(first) = outside.first() {
             row["pass"] = Value::Null;
@@ -1137,6 +1181,10 @@ const HARNESS_ENV_PREFIXES: [&str; 4] = [
     "CARGO_BIN_",
     "CARGO_CRATE_",
 ];
+
+/// The folder every run can write in and no run has to itself: agents park
+/// files there by name, and the next run can read them (`outside.rs`).
+const SHARED_TMP: &str = "/tmp";
 
 /// Where the earlier sessions' part of koda's log goes.
 const EARLIER_LOG: &str = "earlier.koda.log";
@@ -1379,6 +1427,76 @@ fn command_line(cmd: &mut Command) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both repositories count in every checkout: a linked worktree of the
+    /// eval repository or of the koda checkout holds the same answers at
+    /// another path.
+    #[test]
+    fn every_worktree_of_both_repositories_is_off_limits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp = std::fs::canonicalize(tmp.path()).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let done = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}");
+        };
+        for name in ["evals", "koda"] {
+            let repo = tmp.join(name);
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+            let linked = tmp.join(format!("{name}-linked"));
+            git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "side",
+                    linked.to_str().unwrap(),
+                ],
+            );
+        }
+        let opts = Options {
+            root: tmp.join("evals"),
+            koda_repo: tmp.join("koda"),
+            keystore: tmp.join("none"),
+            keep_work: false,
+            jobs: None,
+        };
+        let places = places_off_limits(&opts);
+        let named = |name: &str| -> Vec<PathBuf> {
+            places
+                .iter()
+                .filter(|(_, n)| *n == name)
+                .map(|(p, _)| p.clone())
+                .collect()
+        };
+        assert_eq!(
+            named("the eval repository"),
+            [tmp.join("evals"), tmp.join("evals-linked")]
+        );
+        assert_eq!(
+            named("the koda checkout"),
+            [tmp.join("koda"), tmp.join("koda-linked")]
+        );
+        assert_eq!(named("the harness cache"), [util::cache_dir()]);
+        // A folder that is no repository is still a place by itself.
+        let opts = Options {
+            koda_repo: tmp.join("nowhere"),
+            ..opts
+        };
+        assert!(places_off_limits(&opts).contains(&(tmp.join("nowhere"), "the koda checkout")));
+    }
 
     /// The run's koda is asked for a log file, in its `config.toml`, and
     /// the harness keeps `koda.log` from there.

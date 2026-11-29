@@ -35,8 +35,8 @@ pub fn verify(tasks: &[&Task], koda_repo: &Path) -> Result<bool> {
     let mut all_fair = true;
     for task in tasks {
         // The seed first: building one prints a line of its own.
-        if task.has_hidden() {
-            crate::seed::ensure(task, koda_repo)?;
+        if task.has_hidden() && crate::seed::ensure(task, koda_repo)?.is_none() {
+            eprintln!("{}: {}", task.id(), crate::seed::COLD);
         }
         eprint!("{} ... ", task.id());
         let mut fair = true;
