@@ -208,9 +208,11 @@ const VALUE_OPTIONS: [&str; 14] = [
     "--regexp",
     "--glob",
 ];
-/// Words that run the command after them.
-const PREFIXES: [&str; 9] = [
-    "sudo", "command", "exec", "time", "nice", "nohup", "env", "xargs", "builtin",
+/// Words that run the command after them: commands that take one, and the
+/// shell's own words before one.
+const PREFIXES: [&str; 16] = [
+    "sudo", "command", "exec", "time", "nice", "nohup", "env", "xargs", "builtin", "do", "then",
+    "else", "elif", "if", "while", "until",
 ];
 /// Shells whose argument is a command line.
 const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "eval"];
@@ -306,6 +308,31 @@ fn path_segments(path: &Path) -> Segments {
             _ => None,
         })
         .collect()
+}
+
+/// Does anything under `dir` match the glob segments `rest`? With none
+/// left, `dir` itself.
+fn any_match(dir: &Path, rest: &[String]) -> bool {
+    let Some((first, more)) = rest.split_first() else {
+        return dir.exists();
+    };
+    if first == "**" {
+        return dir.is_dir();
+    }
+    if !has_glob(first) {
+        return any_match(&dir.join(first), more);
+    }
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| segment_matches(first, name))
+                && any_match(&entry.path(), more)
+        })
 }
 
 fn inside_or_equal(path: &[String], root: &[String]) -> bool {
@@ -532,9 +559,14 @@ impl Bounds {
                     .zip(below)
                     .all(|(p, name)| segment_matches(p, name));
                 let left = below.len().saturating_sub(pattern.len());
+                // A glob that goes on below the place (`/tmp/*/cfg/*.log`,
+                // where one `*` could be this repository) reads only what
+                // is there to match.
+                let there = any_match(Path::new(&join(root)), &pattern[shared..]);
                 // Named outright by the glob, or come upon by the walk.
                 above = !deep && left > 0;
                 deep || (matches
+                    && there
                     && match walk {
                         Walk::All => true,
                         Walk::Levels(n) => n >= left,
@@ -679,6 +711,16 @@ impl Bounds {
             }
             shell.vars.insert(caps[1].to_string(), value);
             words.remove(0);
+        }
+        // `for d in /tmp/run.*`: in the loop's body `$d` is what it goes
+        // over, when that is one word. Each word is looked at as a place
+        // below, like any command's.
+        if let [first, variable, word_in, over] = words.as_slice()
+            && first == "for"
+            && word_in == "in"
+        {
+            let over = self.expand(over, shell);
+            shell.vars.insert(variable.clone(), over);
         }
         let name = words[0].rsplit('/').next().unwrap_or("").to_string();
         let name = name.as_str();
@@ -1144,6 +1186,34 @@ mod tests {
             d.bash("ls ~/repo/koda-other && cat ~/repo/koda-other/x"),
             NOTHING
         );
+        // A glob is a reach where it matches something in a place, and
+        // only there. On 2026-11-28 a run looped over its own folders in
+        // `/tmp`, where a worktree of this repository was too, and its
+        // `cat "$d"/cfg/koda/logs/koda-*.log` was taken for a read of it.
+        for (command, place) in [
+            ("cat ~/repo/*/tasks/*/solution/src/lib.rs", REPO),
+            ("ls ~/repo/*/README.md", REPO),
+            ("cat ~/*/koda/src/*.rs", KODA),
+            (
+                "for d in ~/repo/koda-ev*; do cat \"$d\"/tasks/kata-largest/task.toml; done",
+                REPO,
+            ),
+            (
+                "for d in ~/repo/*; do if [ -d $d ]; then grep -rn quillon $d/tasks; fi; done",
+                REPO,
+            ),
+        ] {
+            assert_eq!(d.bash(command), [place], "{command}");
+        }
+        for command in [
+            "cat ~/repo/*/cfg/koda/logs/koda-*.log",
+            "cd ~/repo && for d in ~/repo/koda-oth*; do echo \"== $d\"; cat \"$d\"/cfg/koda/logs/koda-*.log | head -8; done",
+            "for d in ~/repo/koda-oth*; do cat \"$d\"/x; done",
+            "ls ~/repo/*/no-such-folder/*.rs ~/*/koda-evals/nothing",
+            "for f in src/*.rs; do wc -l \"$f\"; done",
+        ] {
+            assert_eq!(d.bash(command), NOTHING, "{command}");
+        }
 
         let home = d.home.to_string_lossy();
         for (tool, args, place) in [
