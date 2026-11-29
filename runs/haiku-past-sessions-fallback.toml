@@ -1,0 +1,46 @@
+# Does a search that falls back from the exact text let Haiku find what it
+# is asked about? haiku-past-sessions on v0.8.3 was 1 of 4 with the tools:
+# one query a task, not in the session as one string, and no second try.
+# This runs the same four tasks, search arm only, on lijunzh/koda#1905
+# (`forgiving-search` 6c73e69: exact text, then loose separators, then all
+# the words in one message, then all the words in one session; a
+# nothing-found reply that says to try one distinctive word; a line in
+# MemoryRead's result naming SearchSessions). The bar: the three recall
+# tasks pass, and the control still calls neither tool. Paid API calls
+# (Lijun: "Yes fix", 2026-11-29, about $0.03 as estimated).
+#   ./target/release/koda-eval run runs/haiku-past-sessions-fallback.toml
+#
+# Result, 20261129T140334Z (one run per task): 3 of 4, against 1 of 4 on
+# v0.8.3 an hour before. The bar is missed by one task.
+# - memory-recall-decision: pass. One query, "retry uploader", not in the
+#   session as a phrase; the search answered that one session has both
+#   words in one message, and Haiku read it.
+# - memory-other-project: pass. This time the query was "duty code", an
+#   exact hit (on v0.8.3 it asked for `duty_code`).
+# - the control: pass, neither tool called.
+# - memory-correction-wins: fail, hidden tests. Haiku searched, which it
+#   did not on v0.8.3, for `export_files`. The words "export" and "files"
+#   are both in the first earlier session only; the second, which corrects
+#   412 rows to 388, says "file". So the search returned the older session
+#   alone, Haiku read it and built with 412. The local model's query,
+#   "ledger export", is in both. A fallback finds what the query's words
+#   are in; it does not find a later session that says it differently.
+# 30 calls, 515K prompt tokens, of which 430K read from cache and 86K
+# written to it, 11K out: about $0.02 by the arithmetic of haiku-083-check.
+# #1905 merged after this run.
+
+name = "haiku-past-sessions-fallback"
+tags = ["memory", "past-sessions"]
+repeats = 1
+jobs = 2
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "search"
+ref = "6c73e69133c0f4545769f388d5b2fe686f76aa34"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
