@@ -129,8 +129,20 @@ fn touched_since(meta: &std::fs::Metadata, when: SystemTime) -> bool {
 /// that one of the transcript's calls names and that was made or changed
 /// since the run `began`. The next run could read them, so the row lists
 /// them for whoever cleans up; the harness removes nothing there, since it
-/// can't tell a run's file from one of yours made meanwhile.
-pub fn left_in(folder: &Path, transcripts: &[&Transcript], began: SystemTime) -> Vec<String> {
+/// can't tell a run's file from one of yours made meanwhile. `not` are
+/// folders that aren't a run's leavings wherever they are: its own, which
+/// the harness removes, and the places the check knows, when one of them
+/// is in `folder` (a checkout in `/tmp`, a test's cache).
+pub fn left_in(
+    folder: &Path,
+    transcripts: &[&Transcript],
+    began: SystemTime,
+    not: &[&Path],
+) -> Vec<String> {
+    let known: Vec<PathBuf> = not
+        .iter()
+        .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+        .collect();
     let mut spellings = vec![folder.to_path_buf()];
     if let Ok(followed) = std::fs::canonicalize(folder)
         && followed != folder
@@ -154,9 +166,13 @@ pub fn left_in(folder: &Path, transcripts: &[&Transcript], began: SystemTime) ->
                         .take_while(|c| !c.is_whitespace() && !"/'\"`;|&()<>*?$\\,".contains(*c))
                         .collect();
                     let path = folder.join(&name);
+                    let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
                     if !name.is_empty()
                         && std::fs::symlink_metadata(&path)
                             .is_ok_and(|meta| touched_since(&meta, began))
+                        && !known
+                            .iter()
+                            .any(|k| k.starts_with(&real) || real.starts_with(k))
                     {
                         left.push(path.to_string_lossy().into_owned());
                     }
@@ -1449,11 +1465,28 @@ mod tests {
 "#
         );
         let t = Transcript::parse(&stream);
-        let names: Vec<String> = left_in(&shared, &[&t], began)
-            .into_iter()
-            .map(|p| p.rsplit('/').next().unwrap().to_string())
-            .collect();
-        assert_eq!(names, ["all.log", "orig_lib.rs"]);
+        let names = |not: &[&Path]| -> Vec<String> {
+            left_in(&shared, &[&t], began, not)
+                .into_iter()
+                .map(|p| p.rsplit('/').next().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(names(&[]), ["all.log", "orig_lib.rs"]);
+        // Not the run's own folder or a place the check knows, when one
+        // is in the shared folder: a file there, or a folder above it.
+        let own = shared.join("new/deep");
+        let dir = shared.to_string_lossy();
+        let stream = format!(
+            r#"{{"type":"tool_call_start","id":"1","name":"Bash","args":{{"command":"cd {dir}/new/deep && ls; tee {dir}/all.log"}}}}
+{{"type":"tool_call_result","id":"1","name":"Bash","output":"Exit code: 0"}}
+"#
+        );
+        let t = Transcript::parse(&stream);
+        let left = |not: &[&Path]| left_in(&shared, &[&t], began, not).len();
+        assert_eq!(
+            (left(&[]), left(&[&own]), left(&[&shared.join("all.log")])),
+            (2, 1, 1)
+        );
     }
 
     /// What isn't there was read by nobody: a small model that mistypes

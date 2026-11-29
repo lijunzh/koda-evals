@@ -1116,7 +1116,9 @@ impl RunOne<'_> {
         // removed (`outside::left_in`).
         let mut all: Vec<&Transcript> = held_before.iter().collect();
         all.push(&transcript);
-        let left = crate::outside::left_in(shared, &all, began);
+        let mut not: Vec<&Path> = vec![self.work];
+        not.extend(self.off_limits.iter().map(|(place, _)| place.as_path()));
+        let left = crate::outside::left_in(shared, &all, began, &not);
         if !left.is_empty() {
             row["left_in_tmp"] = json!(left);
         }
