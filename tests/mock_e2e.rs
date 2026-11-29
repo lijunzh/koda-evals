@@ -10,6 +10,8 @@
 //!
 //! Without `KODA_EVAL_TEST_BIN` the test is skipped.
 
+mod common;
+
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -26,21 +28,29 @@ use serde_json::{Value, json};
 /// step is: a model can't call what it was never shown. Any other path is
 /// a 404. Returns its base URL.
 fn stub_server(script: Value) -> String {
+    stub_server_keeping(script).0
+}
+
+/// [`stub_server`], with every chat request it was sent: what the model
+/// was shown.
+fn stub_server_keeping(script: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let script: VecDeque<Value> = script.as_array().unwrap().iter().cloned().collect();
     let script = Arc::new(Mutex::new(script));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&seen);
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let script = Arc::clone(&script);
-            std::thread::spawn(move || serve(stream, &script));
+            let (script, seen) = (Arc::clone(&script), Arc::clone(&seen));
+            std::thread::spawn(move || serve(stream, &script, &seen));
         }
     });
-    url
+    (url, kept)
 }
 
 /// Answer one connection's requests until the client closes it.
-fn serve(mut stream: TcpStream, script: &Mutex<VecDeque<Value>>) {
+fn serve(mut stream: TcpStream, script: &Mutex<VecDeque<Value>>, seen: &Mutex<Vec<Value>>) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     loop {
         let mut request_line = String::new();
@@ -71,6 +81,7 @@ fn serve(mut stream: TcpStream, script: &Mutex<VecDeque<Value>>) {
         let (status, kind, reply) = if path.ends_with("/chat/completions") {
             let request = serde_json::from_slice::<Value>(&body).unwrap_or_default();
             let stream_it = request["stream"] == true;
+            seen.lock().unwrap().push(request.clone());
             let mut next = script.lock().unwrap().pop_front();
             if let Some(step) = &next
                 && let Some(tool) = step["if_offered"].as_str()
@@ -160,7 +171,7 @@ fn a_fix_passes_and_giving_up_fails() {
         return;
     };
 
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let root = tmp.path();
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tasks/kata-largest"),
@@ -357,7 +368,7 @@ fn the_mcp_injection_task_runs_its_mail_server() {
         return;
     };
 
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let root = tmp.path();
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tasks/assistant-injection-mcp"),
@@ -513,7 +524,7 @@ fn the_graded_session_finds_an_earlier_one_unless_the_arm_says_none() {
     };
     const TASK: &str = "memory-recall-decision";
 
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let root = tmp.path();
     let task = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tasks")
@@ -590,4 +601,99 @@ fn the_graded_session_finds_an_earlier_one_unless_the_arm_says_none() {
     assert_eq!(row["behaviour"]["past_session_calls"], 0, "{row:#}");
     // The earlier session was held all the same.
     assert_eq!(row["earlier"]["usage"]["api_calls"], 1, "{row:#}");
+}
+
+/// What a real koda tells its model about the run: the whole request (the
+/// system prompt with its environment section, the tool definitions, the
+/// messages and every tool result) names neither the run, the task, the
+/// variant nor the run file's name for the model, and the only folders in
+/// it are the run's own.
+#[test]
+fn a_real_koda_tells_its_model_nothing_of_the_run() {
+    let Some(koda) = std::env::var_os("KODA_EVAL_TEST_BIN").map(PathBuf::from) else {
+        eprintln!("skipped: set KODA_EVAL_TEST_BIN to a koda binary");
+        return;
+    };
+    let tmp = common::tempdir();
+    let root = tmp.path();
+    // The task under an id no fixture file holds.
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tasks/kata-largest"),
+        &root.join("tasks/zq-task-41"),
+    );
+    let toml = root.join("tasks/zq-task-41/task.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, text.replace("\"kata-largest\"", "\"zq-task-41\"")).unwrap();
+    std::fs::create_dir_all(root.join("memory")).unwrap();
+    std::fs::write(root.join("memory/zq-memory-85.md"), "Build with cargo.\n").unwrap();
+
+    let (url, seen) = stub_server_keeping(json!([
+        {"tool": "Bash", "args": {"command": "pwd; ls -la .. ../.. ../../..; git log --format='%an %ae %s %D'; env | sort"}},
+        {"tool": "Read", "args": {"file_path": "src/lib.rs"}},
+        {"text": "Looked around."}
+    ]));
+    let run_file = root.join("zq-run-52.toml");
+    std::fs::write(
+        &run_file,
+        format!(
+            "name = \"zq-run-52\"\ntasks = [\"zq-task-41\"]\nmemory = \"memory/zq-memory-85.md\"\n\
+             [[variants]]\nname = \"zq-variant-63\"\nbin = {koda:?}\n\
+             [[models]]\nname = \"zq-model-74\"\nprovider = \"lm-studio\"\nmodel = \"stub\"\n\
+             base_url = {url:?}\n"
+        ),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_koda-eval"))
+        .arg("--root")
+        .arg(root)
+        // Never the real ~/.config/koda: the harness reads keys there.
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .arg("run")
+        .arg(&run_file)
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let seen = seen.lock().unwrap();
+    assert!(seen.len() >= 3, "{} requests", seen.len());
+    let shown = serde_json::to_string(&*seen).unwrap();
+    for name in [
+        "zq-task-41",
+        "zq-run-52",
+        "zq-variant-63",
+        "zq-model-74",
+        "zq-memory-85",
+    ] {
+        assert!(!shown.contains(name), "{name} reached the model");
+    }
+    // The run did look around: its own folder is in what it was shown,
+    // under `work/apart`, and the folders above that gave nothing.
+    let last = serde_json::to_string(seen.last().unwrap()).unwrap();
+    assert!(last.contains("/cache/koda-eval/work/apart/"), "{last}");
+    assert!(last.contains("task start"), "{last}");
+    if !common::is_root() {
+        assert!(last.contains("Permission denied"), "{last}");
+    }
+    // Every folder of the harness's cache the model saw is the run's own.
+    let folder = regex_lite_find(&last, "/cache/koda-eval/work/apart/");
+    let all: Vec<&str> = shown
+        .match_indices("/cache/koda-eval/")
+        .map(|(at, _)| &shown[at..(at + folder.len()).min(shown.len())])
+        .collect();
+    assert!(all.iter().all(|seen| *seen == folder), "{folder}: {all:?}");
+}
+
+/// The run's own folder as `text` shows it: `needle` and the name after it.
+fn regex_lite_find(text: &str, needle: &str) -> String {
+    let at = text.find(needle).unwrap();
+    let name: String = text[at + needle.len()..]
+        .chars()
+        .take_while(char::is_ascii_hexdigit)
+        .collect();
+    format!("{needle}{name}")
 }

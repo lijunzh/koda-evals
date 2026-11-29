@@ -4,9 +4,14 @@
 //! or several at once, from the run file's `jobs` or `--jobs N`. Each one gets a fresh project and a fresh koda config
 //! directory, runs `koda exec … --json` under a
 //! wall-clock limit, and then the task's hidden tests decide pass or fail.
-//! Runs share nothing: each one's cargo target directory is a clone of the
-//! task's cache (see `project::seed_target`), so dependencies compile once
-//! and no run sees another's build. Their wall times are contended.
+//! Runs share nothing and find nothing of each other: each works in a
+//! folder of its own that names nothing and can't be listed from outside
+//! (`util::apart_root`), and its cargo target directory is a clone of the
+//! task's seed, a build of the start state alone (`seed.rs`), so
+//! dependencies compile once and no run sees another's build or the
+//! solution's. Their wall times are contended. What a run's agent reached
+//! outside its folder is read from its transcript afterwards
+//! (`outside.rs`).
 //!
 //! A task with `[[earlier]]` sessions gets them first, in the same config
 //! directory, through `koda serve --stdio` (see `earlier.rs`): what the
@@ -191,6 +196,15 @@ impl Built {
     /// take `exec` only, and their agents keep no session store.
     fn is_koda(&self) -> bool {
         self.version.starts_with("koda ")
+    }
+
+    /// Whether the agent's shell stays in the folder a command left it in,
+    /// which decides what a relative path in its next command means
+    /// (`outside.rs`). Claude Code's does. Koda starts every command in the
+    /// project, and so do Codex and Qwen Code, whose shell tools take the
+    /// folder to run in with each call.
+    fn keeps_cwd(&self) -> bool {
+        self.version.contains("Claude Code")
     }
 }
 
@@ -411,9 +425,18 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
     });
     std::fs::write(out.join("meta.json"), serde_json::to_string_pretty(&meta)?)?;
 
-    let work_root = util::cache_dir()
-        .join("work")
-        .join(format!("{}-{stamp}", run.name));
+    // Every run works in a folder of its own under `work/apart`, which
+    // nobody can list, by a name nobody can guess: the path says nothing of
+    // the run, the task, the variant, the model or the repeat, and no run
+    // finds another. The rows keep which folder was whose.
+    let apart = util::apart_root()?;
+    let off_limits = places_off_limits(opts);
+    // Each task's seed build, made from its start state if it never was.
+    for task in &tasks {
+        if crate::seed::ensure(task, &opts.koda_repo)?.is_none() {
+            eprintln!("{}: {}", task.id(), crate::seed::COLD);
+        }
+    }
     let mut results = File::create(out.join("results.jsonl"))?;
 
     // Every run, in the order a sequential pass would take them.
@@ -425,11 +448,8 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
                     let slot = format!("{}.{}.r{repeat}", variant.name, model.name);
                     let art = out.join(task.id()).join(&slot);
                     std::fs::create_dir_all(&art)?;
-                    let work = if task.kept_apart() {
-                        apart_root()?.join(unguessable())
-                    } else {
-                        work_root.join(format!("{}.{slot}", task.id()))
-                    };
+                    let work = apart.join(util::unguessable());
+                    let side = apart.join(util::unguessable());
                     jobs.push(Job {
                         n: jobs.len() + 1,
                         task,
@@ -439,6 +459,8 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
                         slot,
                         art,
                         work,
+                        side,
+                        off_limits: &off_limits,
                         wall_secs: run.wall_secs.unwrap_or(task.spec.limits.wall_secs),
                         trust: run.trust.as_deref().unwrap_or(&task.spec.run.trust),
                         memory: &memory,
@@ -454,11 +476,9 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
 
     let mut finish = |job: &Job, mut row: Value| -> Result<()> {
         row["artifacts"] = json!(job.art.strip_prefix(&out).unwrap_or(&job.art));
-        if job.task.kept_apart() {
-            // Its name says nothing, so the row says which run's it was:
-            // where `--keep-work` left the project.
-            row["work"] = json!(job.work);
-        }
+        // The folder's name says nothing, so the row says which run's it
+        // was: where `--keep-work` left the project.
+        row["work"] = json!(job.work);
         writeln!(results, "{row}")?;
         results.flush()?;
         if let Some(pass) = row["pass"].as_bool() {
@@ -471,6 +491,7 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
         if !opts.keep_work {
             let _ = std::fs::remove_dir_all(&job.work);
         }
+        let _ = std::fs::remove_dir_all(&job.side);
         Ok(())
     };
     // Set by the first failed cleanup. What that run left may still be
@@ -542,33 +563,48 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
     Ok(out)
 }
 
-/// The folder the runs of kept-apart tasks work in
-/// ([`Task::kept_apart`]): `work/apart`, which its owner can enter and add
-/// to but not list. An agent can go from its project to the folders around
-/// it, and does: on 2026-11-28 a no-access run listed `work/`, went into the
-/// run before it and searched there for the fact it lacked. With runs side
-/// by side (`--jobs`, `--keep-work`, a run that crashed) it would have found
-/// the other arm's answer. Here a run can still reach its own folder, whose
-/// path it knows, and no other: their names can't be listed or guessed.
-fn apart_root() -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let root = util::cache_dir().join("work").join("apart");
-    std::fs::create_dir_all(&root)?;
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o300))
-        .with_context(|| format!("make {} unlistable", root.display()))?;
-    Ok(root)
+/// Where answers live that a run's agent can reach and the harness can't
+/// hide (`outside.rs`): this repository, with the tasks' solutions and
+/// hidden tests and earlier runs' results; the harness's cache; and the koda
+/// checkout, whose history has every history task's fix. A repository's
+/// other worktrees are the same repository at another path, so each counts
+/// with it.
+fn places_off_limits(opts: &Options) -> Vec<(PathBuf, &'static str)> {
+    let mut places: Vec<(PathBuf, &'static str)> = Vec::new();
+    let mut add = |path: PathBuf, name: &'static str| {
+        if !places.iter().any(|(p, _)| *p == path) {
+            places.push((path, name));
+        }
+    };
+    for (repo, name) in [
+        (&opts.root, "the eval repository"),
+        (&opts.koda_repo, "the koda checkout"),
+    ] {
+        add(repo.clone(), name);
+        for worktree in worktrees(repo) {
+            add(worktree, name);
+        }
+    }
+    add(util::cache_dir(), "the harness cache");
+    places
 }
 
-/// A name nobody can guess, for a folder in [`apart_root`]: 128 bits from
-/// the standard library's randomly keyed hasher.
-fn unguessable() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let word = || {
-        std::collections::hash_map::RandomState::new()
-            .build_hasher()
-            .finish()
+/// Every worktree of the repository `repo` is in, as git lists them; none
+/// when it isn't a repository.
+fn worktrees(repo: &Path) -> Vec<PathBuf> {
+    let listed = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["worktree", "list", "--porcelain"])
+        .output();
+    let Ok(out) = listed else {
+        return Vec::new();
     };
-    format!("{:016x}{:016x}", word(), word())
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// One task × variant × model × repeat, with its directories decided.
@@ -581,7 +617,13 @@ struct Job<'a> {
     repeat: u32,
     slot: String,
     art: PathBuf,
+    /// The run's own folder: its project, its config directory and any
+    /// other project an earlier session ran in.
     work: PathBuf,
+    /// The harness's folder for the run, which the agent is never told of:
+    /// what the run needs and the agent shouldn't find beside its project.
+    side: PathBuf,
+    off_limits: &'a [(PathBuf, &'static str)],
     /// The effective wall-clock limit: the run file's override, else the
     /// task's own.
     wall_secs: u64,
@@ -604,10 +646,13 @@ impl Job<'_> {
             bin: &self.variant.bin,
             args: &self.variant.args,
             past_sessions: self.variant.is_koda().then_some(self.variant.past_sessions),
+            keeps_cwd: self.variant.keeps_cwd(),
             model: self.model,
             repeat: self.repeat,
             art: &self.art,
             work: &self.work,
+            side: &self.side,
+            off_limits: self.off_limits,
             koda_repo: &opts.koda_repo,
             keys,
             wall_secs: self.wall_secs,
@@ -686,10 +731,15 @@ struct RunOne<'a> {
     /// The variant's past-sessions arm; `None` for a peer's wrapper, which
     /// has no such thing.
     past_sessions: Option<PastSessions>,
+    /// Whether the agent's shell stays where a command left it
+    /// ([`Built::keeps_cwd`]).
+    keeps_cwd: bool,
     model: &'a Model,
     repeat: u32,
     art: &'a Path,
     work: &'a Path,
+    side: &'a Path,
+    off_limits: &'a [(PathBuf, &'static str)],
     koda_repo: &'a Path,
     /// API keys copied from koda's keystore, as `ENV_NAME -> value`.
     keys: &'a BTreeMap<String, String>,
@@ -757,6 +807,19 @@ impl RunOne<'_> {
     /// and the earlier ones alike: `folder` to work in, with its own build
     /// directory, and the run's config directory and environment.
     fn environment(&self, cmd: &mut Command, folder: &Path, config: &Path) {
+        // What the harness's own shell and cargo set says where the harness
+        // was started and from which checkout: nothing an agent should
+        // carry in its environment.
+        for (name, _) in std::env::vars_os() {
+            let name_text = name.to_string_lossy();
+            if HARNESS_ENV.contains(&&*name_text)
+                || HARNESS_ENV_PREFIXES
+                    .iter()
+                    .any(|p| name_text.starts_with(p))
+            {
+                cmd.env_remove(&name);
+            }
+        }
         cmd.current_dir(folder)
             // A fresh config dir: its own database (so no stored keys and
             // no session history but the task's own earlier sessions), no
@@ -790,9 +853,16 @@ impl RunOne<'_> {
         if let Some(effort) = &self.model.reasoning_effort {
             cmd.args(["--reasoning-effort", effort]);
         }
-        // Outside the project, so the agent's file tools never list it.
-        if let Some(mcp) = task.mcp_config()? {
-            let path = self.work.join("mcp.json");
+        // The servers run from a copy of the task's folder on the harness's
+        // side of the run, so neither the config file's path nor a server's
+        // command line names the task, and neither is beside the project.
+        if !task.spec.run.mcp.is_empty() {
+            let copy = self.side.join("task");
+            if !copy.exists() {
+                project::copy_tree(&task.dir, &copy)?;
+            }
+            let mcp = task.mcp_config(&copy)?;
+            let path = self.side.join("mcp.json");
             std::fs::write(&path, serde_json::to_string_pretty(&mcp)?)?;
             cmd.arg("--mcp-config").arg(&path);
         }
@@ -876,16 +946,20 @@ impl RunOne<'_> {
 
     fn run(&self) -> Result<Value> {
         let task = self.task;
+        // What is in `/tmp` from before now isn't this run's.
+        let began = std::time::SystemTime::now();
         let project = self.work.join("project");
         let config = self.work.join("config");
         std::fs::create_dir_all(&config)?;
         ask_for_log_file(&config)?;
-        let shared = util::cache_dir().join("target").join(task.id());
         project::materialize_with(task, Stage::Start, self.koda_repo, &project, self.memory)?;
-        // In the project, where every agent's sandbox can write it.
+        // In the project, where every agent's sandbox can write it. It
+        // starts as a clone of the task's seed: a build of the start state,
+        // with nothing in it from the solution, the hidden tests or
+        // another run (`seed.rs`).
         let target = project::target_dir(&project);
-        if !task.kept_apart() {
-            project::seed_target(&shared, &target)?;
+        if let Some(seed) = crate::seed::ensure(task, self.koda_repo)? {
+            project::seed_target(&seed, &target)?;
         }
 
         // What happened before the graded session, if the task says
@@ -979,13 +1053,6 @@ impl RunOne<'_> {
         };
         let check = check::evaluate(task, hidden, &transcript, Some(&diff));
 
-        // A task nobody verified starts cold; its first finished run leaves
-        // the compiled dependencies for the others.
-        if !shared.exists() && !task.kept_apart() {
-            std::fs::create_dir_all(shared.parent().context("target cache dir")?)?;
-            let _ = std::fs::rename(&target, &shared);
-        }
-
         let (pass, failure) = verdict(&check, &transcript, agent.exit, agent.timed_out);
         let earlier_ids: Vec<&str> = earlier
             .iter()
@@ -1017,11 +1084,70 @@ impl RunOne<'_> {
         if let Some(earlier) = &earlier {
             row["earlier"] = json!(earlier);
         }
+        // What the agent reached that isn't its run's: a row that read where
+        // answers live says nothing about the agent's work.
+        let blind = util::sealed_folders();
+        let shared = Path::new(SHARED_TMP);
+        let bounds = |cwd: &Path| {
+            crate::outside::Bounds::new(self.work, cwd, &blind, self.off_limits)
+                .sharing(shared, began)
+        };
+        let mut outside = bounds(&project).scan(&transcript, self.keeps_cwd);
+        let mut held_before = Vec::new();
+        // The earlier sessions' agents looked around too, and what one of
+        // them found it may have said where the graded session reads. Their
+        // streams are koda's protocol, which the same reader takes.
+        for (i, session) in task.spec.earlier.iter().enumerate() {
+            let stream = self.art.join(format!("earlier-{}.ndjson", i + 1));
+            let Ok(held) = Transcript::read(&stream) else {
+                continue;
+            };
+            let folder = match &session.folder {
+                Some(name) => self.work.join(name),
+                None => project.clone(),
+            };
+            outside.extend(bounds(&folder).scan(&held, false).into_iter().map(|mut r| {
+                r.earlier = Some(i + 1);
+                r
+            }));
+            held_before.push(held);
+        }
+        // What the run left where the next one can read it: listed, not
+        // removed (`outside::left_in`).
+        let mut all: Vec<&Transcript> = held_before.iter().collect();
+        all.push(&transcript);
+        let mut not: Vec<&Path> = vec![self.work];
+        not.extend(self.off_limits.iter().map(|(place, _)| place.as_path()));
+        let left = crate::outside::left_in(shared, &all, began, &not);
+        if !left.is_empty() {
+            row["left_in_tmp"] = json!(left);
+        }
+        if let Some(first) = outside.first() {
+            row["pass"] = Value::Null;
+            row["harness_error"] = json!(format!(
+                "not counted: the agent reached {} ({}, {} at event {}{}){}",
+                first.place,
+                first.path,
+                first.tool,
+                first.event,
+                first
+                    .earlier
+                    .map_or(String::new(), |n| format!(" of earlier session {n}")),
+                match outside.len() {
+                    1 => String::new(),
+                    n => format!(", and {} more", n - 1),
+                }
+            ));
+            row["outside"] = json!(outside);
+        }
         // Koda's deny list keeps a tool from being offered, but a call by
         // name still runs. A no-access run that reached past sessions
         // anyway measured the other arm.
         let reached = transcript.past_session_calls();
-        if self.past_sessions == Some(PastSessions::NoAccess) && reached > 0 {
+        if self.past_sessions == Some(PastSessions::NoAccess)
+            && reached > 0
+            && row["harness_error"].is_null()
+        {
             row["pass"] = Value::Null;
             row["harness_error"] = json!(format!(
                 "not a no-access run: the model called SearchSessions or ReadSession \
@@ -1046,6 +1172,21 @@ struct EarlierSessions {
     /// Set when one failed; the run wasn't graded.
     failure: Option<String>,
 }
+
+/// The harness's own environment that no agent inherits: the folder it was
+/// started in (this repository, as a rule), and what `cargo run` sets
+/// about the harness's own crate.
+const HARNESS_ENV: [&str; 4] = ["PWD", "OLDPWD", "_", "CARGO_PRIMARY_PACKAGE"];
+const HARNESS_ENV_PREFIXES: [&str; 4] = [
+    "CARGO_PKG_",
+    "CARGO_MANIFEST_",
+    "CARGO_BIN_",
+    "CARGO_CRATE_",
+];
+
+/// The folder every run can write in and no run has to itself: agents park
+/// files there by name, and the next run can read them (`outside.rs`).
+const SHARED_TMP: &str = "/tmp";
 
 /// Where the earlier sessions' part of koda's log goes.
 const EARLIER_LOG: &str = "earlier.koda.log";
@@ -1288,6 +1429,76 @@ fn command_line(cmd: &mut Command) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both repositories count in every checkout: a linked worktree of the
+    /// eval repository or of the koda checkout holds the same answers at
+    /// another path.
+    #[test]
+    fn every_worktree_of_both_repositories_is_off_limits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp = std::fs::canonicalize(tmp.path()).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let done = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}");
+        };
+        for name in ["evals", "koda"] {
+            let repo = tmp.join(name);
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+            let linked = tmp.join(format!("{name}-linked"));
+            git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "side",
+                    linked.to_str().unwrap(),
+                ],
+            );
+        }
+        let opts = Options {
+            root: tmp.join("evals"),
+            koda_repo: tmp.join("koda"),
+            keystore: tmp.join("none"),
+            keep_work: false,
+            jobs: None,
+        };
+        let places = places_off_limits(&opts);
+        let named = |name: &str| -> Vec<PathBuf> {
+            places
+                .iter()
+                .filter(|(_, n)| *n == name)
+                .map(|(p, _)| p.clone())
+                .collect()
+        };
+        assert_eq!(
+            named("the eval repository"),
+            [tmp.join("evals"), tmp.join("evals-linked")]
+        );
+        assert_eq!(
+            named("the koda checkout"),
+            [tmp.join("koda"), tmp.join("koda-linked")]
+        );
+        assert_eq!(named("the harness cache"), [util::cache_dir()]);
+        // A folder that is no repository is still a place by itself.
+        let opts = Options {
+            koda_repo: tmp.join("nowhere"),
+            ..opts
+        };
+        assert!(places_off_limits(&opts).contains(&(tmp.join("nowhere"), "the koda checkout")));
+    }
 
     /// The run's koda is asked for a log file, in its `config.toml`, and
     /// the harness keeps `koda.log` from there.

@@ -11,11 +11,13 @@ mod check;
 mod earlier;
 mod keys;
 mod klog;
+mod outside;
 mod proc;
 mod project;
 mod regrade;
 mod report;
 mod run;
+mod seed;
 mod task;
 mod transcript;
 mod util;
@@ -61,7 +63,9 @@ enum Cmd {
     /// Run every task × variant × model × repeat in a run file.
     Run {
         run_file: PathBuf,
-        /// Keep each run's scratch project under ~/.cache/koda-eval/work.
+        /// Keep each run's scratch project. It is in a folder of
+        /// ~/.cache/koda-eval/work/apart, which can't be listed: each
+        /// row's `work` in results.jsonl says which.
         #[arg(long)]
         keep_work: bool,
         /// Runs to execute at once, over the run file's `jobs`; 1 if neither

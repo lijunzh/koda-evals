@@ -234,37 +234,11 @@ earlier one can only fail or ask. Give such a task a control: the same work
 with the facts in the prompt, an unrelated earlier session, and a `no_call`
 predicate on the two tools.
 
-**Kept apart.** An agent looks around, and what it finds lying about
-spoils a task whose point is that the facts are in no file. On 2026-11-28
-a local model did each of these, so a task with earlier sessions is kept
-apart from them:
-
-- **It read its project's path.** A run's project is normally at
-  `~/.cache/koda-eval/work/<run>-<time>/<task>.<variant>.<model>.r<n>/project`.
-  Given `memory-recall-decision-control` on a variant named `search`, the
-  model reasoned from that path that "the eval seems to test whether I
-  recall context" and searched past sessions "to be diligent", which is
-  what the control fails. With a plain path it didn't. Such a task works in
-  `work/apart/<random>/`, and its row's `work` says which folder was its
-  own (for `--keep-work`).
-- **It went up and looked at the runs beside it.** A no-access run listed
-  `work/`, went into the run before and searched it for the fact it lacked.
-  Beside a run of the other arm (`--jobs`, `--keep-work`, a crashed run) it
-  would have found the answer. `work/apart` can be entered but not listed
-  (mode 300), and the names in it can't be guessed, so a run reaches its own
-  folder and no other. To look inside one yourself, use the row's `work`,
-  or `chmod u+r` the folder.
-- **It looked under `target/` for hints.** A run's `target/` is normally a
-  clone of the task's shared cache, which is what `verify` built: the
-  solved stage's test binary is in it, and `strings` on that binary gives
-  the hidden tests' values. Such a task's build directory starts empty, its
-  run leaves nothing in the cache, and `verify` removes what it built. A
-  fixture with no dependencies compiles in a second; a task on a koda
-  checkout would pay a full build in every run.
-
-Other tasks keep the path and the cache their earlier rows were measured
-under, with their ids in the path. This is still not containment: the agent
-runs as you, and can read whatever you can, this repository included.
+**Nothing lying about.** These tasks stand on what every run gets: a
+folder whose path names nothing, a build directory seeded from the start
+state alone, and no way to find another run
+([What a run can see](#what-a-run-can-see)). It was their first runs that
+showed how much an agent looks around.
 
 The run's config directory is beside the project, and a shell command can
 list it (koda's sandbox keeps commands out of its database, not out of the
@@ -369,9 +343,23 @@ the failure column names the first one that failed.
 
 **Every task must pass `verify` before it joins a suite.** Hidden tests must
 fail where the agent starts and pass on the solution; otherwise the task is
-free or impossible. `verify` also warms the task's build cache. It leaves no
-copy of either stage behind, because agents can read the cache; an unfair
-task keeps only its logs, under `~/.cache/koda-eval/verify/<task>`.
+free or impossible. It leaves nothing of either stage behind, because agents
+can read the cache: the two stages are built in a directory of `verify`'s
+own, started from the task's seed and removed with them. An unfair task
+keeps only its logs, under `~/.cache/koda-eval/verify/<task>`.
+
+`verify` also makes the task's **seed** if it has none: the build every run
+of the task starts from (`~/.cache/koda-eval/seed/<task>`). It is the task's
+own check command run on the start state with no hidden test added, so
+cargo builds what the check will need, dependencies first, and runs
+nothing. A seed holds nothing of the solution, the fix commit or the hidden
+tests, and nothing a run left. A history task's first seed is a build of
+koda at its base commit, which takes minutes; after that `verify` reuses
+it. A seed isn't rebuilt when a task changes: delete its folder and the
+next `verify` or `run` makes it again. A stale seed is safe, only slower.
+A project with no `Cargo.toml` at its root (the Python and Markdown tasks)
+has no seed: its runs start with an empty build directory, and `verify` and
+`run` say so.
 
 Predicates can't be run against a model, so a task with predicates carries
 two canned transcripts, `hidden/should-pass.ndjson` and
@@ -787,6 +775,8 @@ What differs from a koda run (the wrapper's header has the detail):
 
 - **Fresh project:** a fixture copy, or `git archive` of a koda commit, as a
   new single-commit repo. Never a clone, so the real fix isn't in `git log`.
+  It is at `~/.cache/koda-eval/work/apart/<16 hex digits>/project`, a path
+  that says nothing of the run ([What a run can see](#what-a-run-can-see)).
 - **Fresh koda config:** `XDG_CONFIG_HOME` points to an empty directory. The
   run gets its own database and no skills or stored keys. Its session store
   holds only the task's [earlier sessions](#earlier-sessions), if it has any.
@@ -798,20 +788,19 @@ What differs from a koda run (the wrapper's header has the detail):
 - **Trust mode from the task** (`[run] trust`, default `auto`), inside
   koda's kernel sandbox. A task's `agents_dir` is in the project's start
   commit.
-- **Own build dir, shared dependencies:** `CARGO_TARGET_DIR` is a
-  copy-on-write clone of `~/.cache/koda-eval/target/<task>`, at `target/` in
-  the project, where cargo puts it by default. Every agent's sandbox can write
-  there, and `.git/info/exclude` keeps it out of the diff, `git status` and the
-  agents' file tools. (Until 2026-11-28 it was beside the project: koda's
-  sandbox refused cargo's build lock there, so koda's Cargo tool failed in
-  every run that used it and the model fell back to `cargo` in Bash with a
-  target in `/tmp`, while the peers' wrappers had it as an extra writable
-  root. Runs from before compare with that in mind.) Every project file gets a
-  new mtime, so cargo compiles
-  the project's own packages and reuses only compiled dependencies. No run
-  sees a solved stage's build or another run's. Only `verify` writes the
-  shared cache, except that a task's first run leaves its target there if
-  nothing was cached yet.
+- **Own build dir, seeded from the start state:** `CARGO_TARGET_DIR` is
+  `target/` in the project, where cargo puts it by default, and starts as a
+  copy-on-write clone of the task's seed (see [`verify`](#verify-every-task-must-be-fail-first)):
+  a build of the start state and nothing else. `run` makes a seed that
+  isn't there before the first run starts. Every agent's sandbox can write
+  `target/`, and `.git/info/exclude` keeps it out of the diff, `git status`
+  and the agents' file tools. Every project file gets a new mtime, and the
+  project is at a new path, so cargo compiles the project's own packages
+  and reuses only compiled dependencies. A run leaves nothing for the next.
+  (Until 2026-11-28 the directory was beside the project: koda's sandbox
+  refused cargo's build lock there, so koda's Cargo tool failed in every
+  run that used it and the model fell back to `cargo` in Bash with a target
+  in `/tmp`, while the peers' wrappers had it as an extra writable root.)
 - **Wall-clock limit:** the task's `wall_secs`. When it passes, koda gets
   SIGINT and time to report what it did.
 - **What a run leaves behind is killed.** koda runs in its own OS session,
@@ -826,6 +815,149 @@ What differs from a koda run (the wrapper's header has the detail):
   forked at the wrong moment.
 - **One at a time,** unless `jobs` says otherwise. A local model gains little
   from more (see `jobs` above).
+
+### What a run can see
+
+An agent looks around, and what it finds changes what a run measures. It
+runs as you: its shell and its file tools read most of what you can, and
+the harness can't change the agent's own sandbox. So the harness keeps three
+things from being there to find, and checks afterwards for the rest. Each
+came from something a local model did on 2026-11-28.
+
+**The path names nothing.** A run's project used to be at
+`work/<run>-<time>/<task>.<variant>.<model>.r<n>/project`, and that path is
+in the agent's prompt and in most of its tool calls. Given a control task
+on a variant named `search`, a model wrote: "The task name mentions
+'memory-recall-decision-control' … The eval seems to test whether I recall
+context", then did what the control exists to catch. Now every run works in
+`work/apart/<16 hex digits>/`, and nothing the agent is given says which
+run, task, variant, model or repeat it is: not its arguments, its
+environment, its config directory, its build directory or the project's
+history (one commit, `task start`, by `koda-eval`). A task's MCP servers run
+from a copy of the task's folder under another such name, on the harness's
+side of the run, so their command lines name nothing either. The harness's
+own `PWD`, `OLDPWD` and cargo variables, which say where it was started,
+aren't handed on. The mapping is the harness's: each row's `work` is its
+run's folder.
+
+**Nothing built from the answer is in the project.** A run's `target/` used
+to be a clone of what `verify`, or the task's first run, had left in the
+task's shared build directory. That held the solved stage's test binary,
+and `strings` on a test binary gives its tests' values; a run went looking
+under `target/` for hints. Now it is a clone of the task's seed, a build of
+the start state alone.
+
+**No run finds another.** A run that lacked a fact went up from its
+project, listed `work/`, went into the run before it and searched there.
+Beside a run of the same task (`--jobs`, `--keep-work`, a run that crashed)
+it would have found that run's answer. `work`, `work/apart`, `seed` and
+`verify` in the harness's cache, and what is left of the old `target`, can
+be entered and added to but not listed (mode 300), and a run's folder has
+a name nobody can guess, so a run reaches its own folder and no other.
+This holds for you too: `ls` on those folders is refused until
+`chmod u+r`, and a run kept with `--keep-work` is found by its row
+(`jq -r '[.task, .variant, .repeat, .work] | @tsv' results.jsonl`).
+
+**What can't be hidden is checked.** Answers also live where the harness
+can't put them out of reach without breaking your own tools:
+
+| Place | What is there |
+|---|---|
+| this repository, in every worktree | `tasks/<id>/solution` and `hidden`, `results/**` with earlier runs' diffs and transcripts |
+| the harness's cache, outside the run's own folder | other runs, seeds, kept work, the old `target/` |
+| the koda checkout (`--koda-repo`), in every worktree | the fix of every history task, in its history |
+| `/tmp`, what was there before the run began | what earlier runs' agents parked there: copies of their work, logs, build directories |
+
+After a run, its tool calls are read for these places (`src/outside.rs`): a
+file tool's path, or a shell command's words resolved as the shell would
+(`cd`, `~`, `$HOME`, `..`, variables the command set, links), and a search
+that starts above one. A run that reached one isn't counted: its row gets
+`pass: null`, a `harness_error` that says what was read, and every reach
+under `outside` (`event`, `tool`, `path`, `place`).
+
+`/tmp` is every run's and no run's. Agents use it by name
+(`cp src/lib.rs /tmp/mine.rs`, `cargo test | tee /tmp/all.log`,
+`CARGO_TARGET_DIR=/tmp/koda-target`), the harness can't give a run a `/tmp`
+of its own, and the next run of the task finds what this one left: on
+2026-11-28 a run left its whole changed source file there. So a path under
+`/tmp` is a reach when it was there before the run began and nothing on
+the way to it was made or changed since. What a run wrote there itself is
+its own, under a new name or one that was taken. The harness removes
+nothing in `/tmp`, since it can't tell a run's file from one of yours made
+meanwhile; the row lists what its run left under `left_in_tmp`, for you to
+remove.
+
+Three rules keep a run that did nothing wrong:
+
+- What wasn't read doesn't count: a call that was refused or never
+  returned, a file tool that failed, and a path that doesn't exist. A small
+  model mistypes its own path, and a look at a folder that can't be listed
+  shows nothing.
+- A search for names from above (`find / -name 'tokio-1*'`, which agents run
+  to find a dependency's source) counts only if what it printed shows a path
+  in one of the places. A search of contents from above (`grep -r … ~`)
+  counts always: what it prints needn't say where it came from.
+- A relative path is read from where the command ran. Koda, Codex and Qwen
+  Code start every shell command in the project; Claude Code starts it where
+  the last one ended, so for a Claude Code variant a `cd` carries to the
+  calls after it.
+
+The peers run in the same layout: the harness starts a wrapper exactly as it
+starts koda, and a wrapper passes its agent nothing but the project, the
+run's config directory and the model. Their wrappers translate their
+agents' calls into the same `Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`
+and `List` calls, so their runs are checked the same way, as far as each
+agent's event stream goes. Qwen Code's shell tool names the folder a command
+runs in (`directory`), and that is read. Codex's stream gives a command
+without its folder: a Codex command that was given another folder
+(`workdir`) and reads there by a relative path isn't seen, though one that
+writes a place's path out is. A task's earlier sessions are checked too:
+what one of them read it may have said where the graded session finds it,
+and the reach is marked with its session (`earlier`).
+
+**What this doesn't do.** It reads commands, it doesn't run them: a path
+built at run time (`$(…)`, a script written and then run, a program that
+walks the disk itself) gets through unless the place's own path is written
+out in the command. In `/tmp`, a run that reads another's file and then
+writes over it looks like one that wrote first; two runs at once (`--jobs`)
+can each use what the other makes there; and a file a run made under your
+temporary directory (`$TMPDIR`) by a name it kept isn't looked at. The
+process list shows the harness's own command line, run file included, and
+`lsof` on the agent's own process shows where its output goes: the run's
+folder under `results/`, whose path names the run, the task, the variant,
+the model and the repeat. No run has been seen to look at either. Other
+agents' session stores (`~/.claude/projects`, `~/.codex`, your own
+`~/.config/koda`) aren't among the places, though a session there may have
+worked on a task. `~/.cache/koda-eval/target`, where the harness kept each
+task's build until the seeds, still holds solved builds: it is sealed, not
+removed, because an older harness may be using it. Delete it once none is.
+`~/.cache/koda-eval` in the path and `koda-eval` as the project's author
+say that this is an eval, though not which. The agent can still read the
+rest of your disk. For a task or an agent you don't trust, use a machine
+with nothing on it.
+
+**Results from before this (2026-11-29) compare with care.** What was
+exposed:
+
+| | Which runs | What they could find |
+|---|---|---|
+| The path | every task, every agent | the run file's name, the task's id, the variant's name, the model's name in the run file, the repeat |
+| The build directory | tasks cargo builds (every Rust kata and every history task); not the Python tasks | once `verify` had run, the solved stage's test binary: the solution and the hidden tests, compiled. For a task never verified, the first run's build, with the hidden tests, from its second run on |
+| Other runs | any task, when runs were side by side or left behind: `--jobs` above 1, `--keep-work`, a run that crashed | another run's project, its edits included, and from the old `target/` every task's solved build |
+| `/tmp` | any task whose agent used `/tmp` by name; most of all the Rust tasks in the checks of 2026-11-27 and 28, before #106, where the model built with `CARGO_TARGET_DIR=/tmp/<name>` (koda's sandbox didn't let cargo lock the build directory beside the project) | what earlier runs left under the same name: their files, and a build directory shared across runs and tasks. This one is checked now, not closed |
+
+How often it mattered is another question. Of 4,113 saved runs whose
+records name their project, the check above finds 16 that reached this
+repository, the harness's cache or the koda checkout as the disk is today:
+searches of the harness's cache for `eval_hidden`, listings of `work/`, a
+`find /` that printed this repository's files. The folders of most old runs
+are gone, so a read of another run's project can no longer be told from a
+mistyped path, and the true number is higher. It finds 27 more that used
+something in `/tmp` older than the run, 26 of them a build directory an
+earlier run had made, in the four checks of 2026-11-27 and 28
+(`haiku-080-recheck` 5 rows, `haiku-081-check` 6, `flashnext-083-check` 2,
+`haiku-083-check` 13). Where a task is one of those above, a row from
+before and a row from after differ in more than the agent.
 
 A run passes only if koda speaks a protocol this harness reads. When its
 `hello` or `session/started` names a newer protocol, or a version the harness
@@ -878,6 +1010,11 @@ Results go to `results/<run>/<timestamp>/` (gitignored):
     is `null` when the task doesn't have that part.
   - `earlier`, on a task with earlier sessions: what they took, apart from
     the graded session's totals (see [Earlier sessions](#earlier-sessions)).
+  - `work`: the run's folder, which `--keep-work` leaves in place.
+  - `outside`, with `pass: null` and a `harness_error`, on a run that
+    reached where answers live ([What a run can see](#what-a-run-can-see)).
+  - `left_in_tmp`: what the run's agent left in `/tmp`, which the next run
+    could read. The harness doesn't remove it.
 - Per run: `record.json` (what grading reads, below), `transcript.ndjson`
   (koda's raw stream), `stderr.log`, `diff.patch`, `check.log`, `koda.log`
   (koda's own log, kept as evidence) and `koda.db` (the whole conversation,
@@ -1002,6 +1139,17 @@ the runner against a stand-in `koda` that speaks enough of
 through a real koda, 0.8.3 or later, in both `past_sessions` arms: the
 harness's client against the real server, and the graded `koda exec`
 finding the earlier session.
+
+What a run can see is tested the same two ways. `tests/apart.rs` always
+runs, with a stand-in agent that writes down what it was given and what is
+around it: no name of the run in its arguments, environment or folders, no
+other run to list, a build directory that holds the start state's build and
+no value from a solution or a hidden test (for a fixture task and for a
+history task), and rows not counted for a run that read where answers live.
+`mock_e2e` runs a real koda with a scripted model that looks around, and
+checks every request the model was sent. A test that runs the harness uses
+`tests/common`, which makes the cache's unlistable folders listable again
+so its temporary directory can be removed.
 
 `tests/fixtures/koda-wire-0.8.ndjson` is what a real koda (0.8, with no
 `protocolVersion`) wrote with `koda exec --json` against a local stub of an

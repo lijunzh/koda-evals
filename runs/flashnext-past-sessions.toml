@@ -38,7 +38,8 @@
 # the only way to the facts.
 #
 # Three passes came before it the same day, each of which changed how these
-# tasks are kept apart (README, "Kept apart"); the last three passes agree
+# tasks are kept apart (README, "What a run can see", which now holds for
+# every task); the last three passes agree
 # on every verdict.
 #   20261128T222826Z  the usual work path. One verdict differs: the control
 #       failed on the search arm, because the model read the task's id and

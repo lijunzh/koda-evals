@@ -1,0 +1,56 @@
+# The local baseline again, on the harness that keeps every run apart
+# (README, "What a run can see"): the 19 `core` tasks once on Flash-Next
+# with koda v0.8.3 (ef2ca89), same settings as flashnext-083-check. Two
+# things moved since that run, and either can move a result: #106 put the
+# build directory in the project, so koda's Cargo tool works and the model
+# no longer builds in /tmp; and now the work path names nothing, the build
+# directory starts from the task's start state alone, no run can find
+# another, and a run that read where answers live, or what another run left
+# in /tmp, isn't counted. flashnext-083-check ran d275ea8, the release
+# candidate: main plus the cargo update, the commit the release was cut
+# from.
+# The bar is the same: 17 of 19 or better. This run is the baseline that
+# later local checks compare with; flashnext-083-check is what it replaces.
+# Local, no API cost; after bin/gpu-check.
+#   bin/serve-gguf flashnext && ./target/release/koda-eval --keystore /nonexistent-keystore run runs/flashnext-083-apart.toml
+#
+# Result, 20261129T025234Z (1h42m; flashnext-083-check took 1h59m beside
+# another run): 16 of 18 counted, and one row not counted on a false alarm
+# of the check. With that row run again after the fix
+# (flashnext-083-apart-redo: pass), 17 of 19: at the bar, two under
+# flashnext-083-check's 19. No run read where answers live.
+# - bash-classifier-escapes failed, 2 of 3 hidden tests (12m52s): the model
+#   looked through `env` and left `env PATH=/tmp ls /` read-only, as in the
+#   first try of this baseline (stopped after 4 rows). All four of
+#   Flash-Next's earlier failures on this task missed the same case (20 of
+#   24 passed before).
+# - bash-readonly-fail-closed failed, 4 of 5 (31m10s): `echo it\'s; rm -rf /`
+#   stays read-only, again as in the first try. On the old layout that
+#   case failed in 1 of the 18 Flash-Next runs
+#   that finished their work. Those runs had the task's id in every path,
+#   and in 10 of 21 the model wrote "fail-closed" in its own comments or
+#   summary before any tool output showed it the words (the prompt doesn't
+#   use them); in these two runs it never does. That points at the path,
+#   and two runs can't settle it: a repeat set on this layout would.
+# - provider-flag-base-url: at the 20-minute limit with its hidden tests
+#   passing, in the row that wasn't counted and in the redo (18m35s before).
+# Mean tokens 30,234 over the 18 counted rows (the same 18 in
+# flashnext-083-check: 26,002), 33,719 with the redo's row (29,006). Three
+# rows left files in /tmp (`left_in_tmp`).
+
+name = "flashnext-083-apart"
+repeats = 1
+tags = ["core"]
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "v0.8.3"
+
+[[models]]
+name = "flashnext"
+provider = "llama-cpp"
+base_url = "http://localhost:8080/v1"
+model = "flashnext"
+env = { KODA_MAX_CONTEXT_TOKENS = "262144", KODA_REASONING_EFFORT = "xhigh" }

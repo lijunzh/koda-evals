@@ -2,6 +2,8 @@
 //! against a fake `koda` that prints a transcript. One is a capture of the real
 //! binary (`bin/capture-koda-wire`). No model and no API key.
 
+mod common;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -85,7 +87,7 @@ fn koda_eval(root: &Path, run_file: &Path) -> Command {
 
 /// `koda-eval run` on one task, with a `koda` that prints `stream`.
 fn score(stream: &Path) -> Finished {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let root = tmp.path();
     let run_file = project(root, stream);
     let out = koda_eval(root, &run_file).output().unwrap();
@@ -109,7 +111,7 @@ fn score(stream: &Path) -> Finished {
 
 /// A finished turn that opens with this `hello`.
 fn score_hello(hello: &str) -> Finished {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let stream = tmp.path().join("stream.ndjson");
     let turn = r#"{"type":"turn_start","session_id":"s","turn_id":"t"}
 {"type":"turn_end","session_id":"s","turn_id":"t","reason":{"kind":"complete"}}
@@ -200,7 +202,7 @@ fn a_newer_koda_protocol_fails_too() {
     let started = r#"{"jsonrpc":"2.0","method":"session/started","params":{"protocolVersion":5}}"#;
     let turn =
         r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"status":"completed"}}}"#;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let stream = tmp.path().join("stream.ndjson");
     std::fs::write(&stream, format!("{started}\n{turn}\n")).unwrap();
     let run = score(&stream);
@@ -268,7 +270,7 @@ fn saved_rows(root: &Path) -> Vec<Value> {
 
 #[test]
 fn a_cleanup_that_cant_be_checked_stops_the_run_ungraded() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let root = tmp.path();
     let run_file = project(root, Path::new(CAPTURED));
     let run = std::fs::read_to_string(&run_file).unwrap();
@@ -304,7 +306,7 @@ fn a_cleanup_that_cant_be_checked_stops_the_run_ungraded() {
 
 #[test]
 fn a_failed_cleanup_stops_parallel_workers_before_they_grade() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let root = tmp.path();
     let run_file = project(root, Path::new(CAPTURED));
     let run = std::fs::read_to_string(&run_file).unwrap();
@@ -362,7 +364,7 @@ fn a_failed_cleanup_stops_parallel_workers_before_they_grade() {
 
 #[test]
 fn a_run_graded_while_a_cleanup_fails_is_not_scored() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let root = tmp.path();
     let run_file = project(root, Path::new(CAPTURED));
     let run = std::fs::read_to_string(&run_file).unwrap();
@@ -420,7 +422,7 @@ fn a_run_graded_while_a_cleanup_fails_is_not_scored() {
 
 #[test]
 fn a_task_command_never_sees_the_keys_in_the_harness_environment() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let root = tmp.path();
     let run_file = project(root, Path::new(CAPTURED));
     let task = TASK.replace(

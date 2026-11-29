@@ -1,0 +1,29 @@
+# One row of flashnext-083-apart again: provider-flag-base-url, whose row
+# there wasn't counted on a false alarm of the check (README, "What a run
+# can see"). Its agent looped over its own folders in /tmp, and
+# `cat "$d"/cfg/koda/logs/koda-*.log` read as a glob that could be this
+# repository's worktree in /tmp. Fixed in the commit before this file; the
+# 18 other rows raised nothing before or after. Same settings.
+# Local, no API cost; after bin/gpu-check.
+#   bin/serve-gguf flashnext && ./target/release/koda-eval --keystore /nonexistent-keystore run runs/flashnext-083-apart-redo.toml
+#
+# Result, 20261129T043658Z: pass, 3 of 3 hidden tests, at the 20-minute
+# limit as in the row it replaces. The check raised nothing. With it,
+# flashnext-083-apart is 17 of 19.
+
+name = "flashnext-083-apart-redo"
+repeats = 1
+tasks = ["provider-flag-base-url"]
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "v0.8.3"
+
+[[models]]
+name = "flashnext"
+provider = "llama-cpp"
+base_url = "http://localhost:8080/v1"
+model = "flashnext"
+env = { KODA_MAX_CONTEXT_TOKENS = "262144", KODA_REASONING_EFFORT = "xhigh" }

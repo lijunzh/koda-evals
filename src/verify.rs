@@ -16,8 +16,8 @@
 //! to change the graded project runs before the graded one, so the start
 //! `verify` checked is the one before it.
 //!
-//! Run it before a task joins a suite. It also warms the task's cargo
-//! caches, so the agent's first build doesn't start cold.
+//! Run it before a task joins a suite. It also makes the task's seed
+//! (`seed.rs`), so the agent's first build doesn't start cold.
 
 use std::path::Path;
 
@@ -31,8 +31,13 @@ use crate::util;
 
 /// Check every task; true when all of them are fair.
 pub fn verify(tasks: &[&Task], koda_repo: &Path) -> Result<bool> {
+    util::seal_cache()?;
     let mut all_fair = true;
     for task in tasks {
+        // The seed first: building one prints a line of its own.
+        if task.has_hidden() && crate::seed::ensure(task, koda_repo)?.is_none() {
+            eprintln!("{}: {}", task.id(), crate::seed::COLD);
+        }
         eprint!("{} ... ", task.id());
         let mut fair = true;
         let mut notes = Vec::new();
@@ -61,25 +66,26 @@ pub fn verify(tasks: &[&Task], koda_repo: &Path) -> Result<bool> {
 }
 
 /// Hidden tests: fail at the start, pass on the solution.
+///
+/// Both stages build in a directory of `verify`'s own, started from the
+/// task's seed and removed afterwards with the stages: what the solved
+/// stage compiles to holds the hidden tests and the solution, and an agent
+/// can read the cache. Only the logs of an unfair task stay.
 fn verify_hidden(task: &Task, koda_repo: &Path) -> Result<(bool, String)> {
     let work = util::cache_dir().join("verify").join(task.id());
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
-    let target = util::cache_dir().join("target").join(task.id());
-
-    let stages = check_stage(task, Stage::Start, koda_repo, &work, &target).and_then(|start| {
+    let target = work.join("target");
+    let stages = (|| -> Result<(HiddenOutcome, HiddenOutcome)> {
+        if let Some(seed) = crate::seed::ensure(task, koda_repo)? {
+            project::seed_target(&seed, &target)?;
+        }
+        let start = check_stage(task, Stage::Start, koda_repo, &work, &target)?;
         let solved = check_stage(task, Stage::Solved, koda_repo, &work, &target)?;
         Ok((start, solved))
-    });
-    // Agents can read this cache, and the stages hold the solution and the
-    // hidden tests. Only the logs of an unfair task stay.
-    for stage in ["start", "solved"] {
-        let _ = std::fs::remove_dir_all(work.join(stage));
-    }
-    // So does what the solved stage compiled to. A kept-apart task's runs
-    // start with an empty build directory, so nothing needs it.
-    if task.kept_apart() {
-        let _ = std::fs::remove_dir_all(&target);
+    })();
+    for built in ["start", "solved", "target"] {
+        let _ = std::fs::remove_dir_all(work.join(built));
     }
     let (start, solved) = stages?;
 
