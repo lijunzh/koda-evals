@@ -1,0 +1,34 @@
+# The local baseline again, on the harness that keeps every run apart
+# (README, "What a run can see"): the 19 `core` tasks once on Flash-Next
+# with koda v0.8.3 (ef2ca89), same settings as flashnext-083-check. Two
+# things moved since that run, and either can move a result: #106 put the
+# build directory in the project, so koda's Cargo tool works and the model
+# no longer builds in /tmp; and now the work path names nothing, the build
+# directory starts from the task's start state alone, no run can find
+# another, and a run that read where answers live, or what another run left
+# in /tmp, isn't counted. flashnext-083-check ran d275ea8, the release
+# candidate: main plus the cargo update, the commit the release was cut
+# from.
+# The bar is the same: 17 of 19 or better. This run is the baseline that
+# later local checks compare with; flashnext-083-check is what it replaces.
+# Local, no API cost; after bin/gpu-check.
+#   bin/serve-gguf flashnext && ./target/release/koda-eval --keystore /nonexistent-keystore run runs/flashnext-083-apart.toml
+#
+# Result: RESULT_PENDING
+
+name = "flashnext-083-apart"
+repeats = 1
+tags = ["core"]
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "v0.8.3"
+
+[[models]]
+name = "flashnext"
+provider = "llama-cpp"
+base_url = "http://localhost:8080/v1"
+model = "flashnext"
+env = { KODA_MAX_CONTEXT_TOKENS = "262144", KODA_REASONING_EFFORT = "xhigh" }
