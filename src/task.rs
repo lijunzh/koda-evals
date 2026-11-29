@@ -108,7 +108,7 @@ pub const EARLIER_TRUST_MODES: [&str; 2] = ["plan", "auto"];
 /// Names an earlier session's `folder` can't take: what a run already keeps
 /// in its work directory, and the task's own directories whose contents the
 /// agent must not be handed.
-const RESERVED_FOLDERS: [&str; 5] = ["project", "config", "mcp.json", "hidden", "solution"];
+const RESERVED_FOLDERS: [&str; 4] = ["project", "config", "hidden", "solution"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -570,13 +570,12 @@ impl Default for RunSettings {
 }
 
 impl Task {
-    /// The task's MCP servers as `--mcp-config` JSON, or `None` without any.
-    pub fn mcp_config(&self) -> Result<Option<serde_json::Value>> {
-        if self.spec.run.mcp.is_empty() {
-            return Ok(None);
-        }
-        let dir = std::path::absolute(&self.dir)
-            .with_context(|| format!("{}: absolute path", self.dir.display()))?;
+    /// The task's MCP servers as `--mcp-config` JSON, with `{task}` filled
+    /// in as `dir`: the task's folder, or a copy of it under a name that
+    /// says nothing.
+    pub fn mcp_config(&self, dir: &Path) -> Result<serde_json::Value> {
+        let dir = std::path::absolute(dir)
+            .with_context(|| format!("{}: absolute path", dir.display()))?;
         let dir = dir.to_str().context("task path isn't UTF-8")?;
         let fill = |s: &str| s.replace("{task}", dir);
         let servers: serde_json::Map<String, serde_json::Value> = self
@@ -592,7 +591,7 @@ impl Task {
                 )
             })
             .collect();
-        Ok(Some(serde_json::json!({ "mcpServers": servers })))
+        Ok(serde_json::json!({ "mcpServers": servers }))
     }
 }
 
@@ -865,38 +864,6 @@ impl Task {
     /// The agents directory to copy into the project, if any.
     pub fn agents_dir(&self) -> Option<PathBuf> {
         self.spec.run.agents_dir.as_ref().map(|d| self.dir.join(d))
-    }
-
-    /// Whether a run of this task is kept apart from everything that says
-    /// what the task is, or holds its answer: a task with earlier sessions,
-    /// whose point is what the agent goes looking for, and where a fact it
-    /// can find lying around spoils the measurement. An agent does look.
-    /// Such a task differs from others in three ways, each from something a
-    /// local model did on 2026-11-28.
-    ///
-    /// Its run works in `work/apart/<random>`, not in
-    /// `work/<run>-<time>/<task>.<variant>.<model>.r<n>`. Handed the control
-    /// task, the model found "the task name mentions
-    /// memory-recall-decision-control" and "the session name is ….search" in
-    /// its project's path, concluded "the eval seems to test whether I
-    /// recall context", and searched past sessions "to be diligent", which
-    /// is what the control fails. And a no-access run went up from its
-    /// project, listed the runs beside it and searched one for the fact it
-    /// lacked; `work/apart` can't be listed (`run::apart_root`).
-    ///
-    /// Its build directory starts empty, and its run leaves nothing in the
-    /// task's shared cache. That cache is what `verify` built, the solved
-    /// stage's test binary included, and `strings` on that binary gives the
-    /// hidden tests' values. A no-access run looked under `target/` for
-    /// hints.
-    ///
-    /// `verify` removes what it built, for the same reason.
-    ///
-    /// A fixture with no dependencies compiles in a second; a task on a koda
-    /// checkout would pay a full build in every run. Other tasks keep the
-    /// path and the cache their earlier rows were measured under.
-    pub fn kept_apart(&self) -> bool {
-        !self.spec.earlier.is_empty()
     }
 
     /// The other projects the earlier sessions ran in: each `folder` once,

@@ -1,6 +1,8 @@
 //! A run's first build compiles the run's own code. Driven by a stand-in
 //! agent that only calls cargo, so no model or koda binary is involved.
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -35,7 +37,7 @@ fn eval(root: &Path, args: &[&str]) {
 fn the_first_cargo_test_after_verify_sees_the_real_error() {
     use std::os::unix::fs::PermissionsExt;
 
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let root = tmp.path();
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tasks/kata-largest"),
@@ -73,23 +75,28 @@ env = {{ PROBE = {probe:?} }}
     )
     .unwrap();
 
-    // Cold and unverified: the run compiles, and leaves its target behind.
-    let shared = root.join("cache/koda-eval/target/kata-largest");
+    // Never verified: the run builds the task's seed from its start state
+    // first, and the agent's first build still compiles the run's own code
+    // and reports its real error.
+    let seed = root.join("cache/koda-eval/seed/kata-largest");
     eval(root, &["run", run_file.to_str().unwrap()]);
-    assert!(
-        shared.join("debug").is_dir(),
-        "no cache left for the next run"
-    );
+    assert!(seed.join("built").is_file(), "no seed for the next run");
+    let seen = std::fs::read_to_string(&probe).unwrap();
+    assert!(seen.contains("error[E0369]"), "{seen}");
     std::fs::remove_file(&probe).unwrap();
 
-    // `verify` leaves the solved stage's test binary in the task's cache.
+    // `verify` builds the solved stage with the hidden tests, in a
+    // directory of its own that it removes. A run after it starts from the
+    // same seed, and sees neither that build nor the seed's own folder.
     eval(root, &["verify", "kata-largest"]);
     eval(root, &["run", run_file.to_str().unwrap()]);
     let seen = std::fs::read_to_string(&probe).unwrap();
     assert!(seen.contains("error[E0369]"), "{seen}");
     assert!(!seen.contains("eval_hidden"), "{seen}");
     assert!(
-        !seen.contains(&format!("target={}", shared.display())),
+        !seen.contains(&format!("target={}", seed.display())),
         "{seen}"
     );
+    assert!(!root.join("cache/koda-eval/target").exists());
+    assert!(!root.join("cache/koda-eval/verify/kata-largest").exists());
 }

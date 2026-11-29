@@ -4,6 +4,8 @@
 //! config directory, where its `exec` then finds it. No koda, no model and
 //! no API key; `tests/mock_e2e.rs` does the same against a real koda.
 
+mod common;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -48,6 +50,12 @@ if args[0] == "serve":
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"turn": {"id": turn, "status": "inProgress"}}})
             if how == "hangs":
                 time.sleep(60)
+            if how == "snoops":
+                call = {"type": "toolCall", "id": "c%d" % turns, "tool": "Bash", "status": "completed",
+                        "arguments": {"command": "cat %s/tasks/seeded/hidden/test_eval_hidden.py" % os.environ["EVAL_ROOT"]},
+                        "output": "Exit code: 0"}
+                send({"jsonrpc": "2.0", "method": "item/started", "params": {"item": dict(call, status="inProgress")}})
+                send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": call}})
             status, error = "completed", None
             if how == "fails":
                 status, error = "failed", {"message": "the model server is down"}
@@ -176,12 +184,9 @@ fn text(bytes: &[u8]) -> String {
 
 #[test]
 fn earlier_sessions_run_first_and_only_the_graded_session_is_graded() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let root = tmp.path();
     let (koda, _) = repo(root);
-    // The task's shared build cache, as `verify` would have left it.
-    let shared = root.join("cache/koda-eval/target/seeded");
-    write(shared.join("debug/solved-stage-test-binary"), "3 earlier\n");
     let out = run(
         root,
         &format!(
@@ -219,6 +224,11 @@ env = {{ STAND_IN = "fails" }}
 name = "hangs"
 provider = "llama-cpp"
 env = {{ STAND_IN = "hangs" }}
+
+[[models]]
+name = "snoops"
+provider = "llama-cpp"
+env = {{ STAND_IN = "snoops", EVAL_ROOT = {root:?} }}
 "#
         ),
     );
@@ -236,7 +246,7 @@ env = {{ STAND_IN = "hangs" }}
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), 10);
     let row = |variant: &str, model: &str| {
         rows.iter()
             .find(|r| r["variant"] == variant && r["model"] == model)
@@ -342,40 +352,24 @@ env = {{ STAND_IN = "hangs" }}
         said[1]["cwd"].as_str().unwrap().ends_with("/project") && said[1]["trust"] == "auto",
         "{seen:#}"
     );
-    // What `verify` built holds the hidden tests' strings, so the project
-    // gets none of it, and the run leaves nothing there either.
-    assert_eq!(
-        said[1]["files"],
-        serde_json::json!([".git", "README.md", "seeded.txt"]),
-        "{seen:#}"
-    );
-    assert_eq!(std::fs::read_dir(shared.join("debug")).unwrap().count(), 1);
-    // The agent reads its project's path, so nothing in it names the run,
-    // the task or the arm; and it looks at the folders beside its own, so
-    // they can't be listed. The row says which folder was the run's.
-    let work = Path::new(found["work"].as_str().unwrap());
+    // The earlier sessions ran in the run's own folder, as the graded one
+    // did; the row says which folder that was.
+    let work = found["work"].as_str().unwrap();
     assert!(
         said[1]["cwd"]
             .as_str()
             .unwrap()
-            .ends_with(&format!("{}/project", work.display())),
+            .ends_with(&format!("{work}/project")),
         "{seen:#}"
     );
-    let apart = root.join("cache/koda-eval/work/apart");
-    assert_eq!(work.parent(), Some(apart.as_path()));
-    let name = work.file_name().unwrap().to_str().unwrap();
     assert!(
-        name.len() == 32 && name.chars().all(|c| c.is_ascii_hexdigit()),
-        "{name}"
+        importer["cwd"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("{work}/importer")),
+        "{seen:#}"
     );
     assert_ne!(row("no-access", "finds")["work"], found["work"]);
-    let mode = std::fs::metadata(&apart).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o300, "{mode:o}");
-    // Root lists any folder, whatever its mode.
-    // SAFETY: `geteuid` takes nothing and touches no memory.
-    if unsafe { libc::geteuid() } != 0 {
-        assert!(std::fs::read_dir(&apart).is_err());
-    }
 
     // The no-access arm had the same earlier sessions and couldn't reach
     // them: it fails as the model's failure, on the hidden tests.
@@ -441,6 +435,24 @@ env = {{ STAND_IN = "hangs" }}
         "{stderr}"
     );
 
+    // An earlier session that read where answers live spoils the graded
+    // one that follows it: the run isn't counted, and the row says which
+    // session it was.
+    let snooped = row("search", "snoops");
+    assert_eq!(snooped["pass"], Value::Null, "{snooped:#}");
+    let why = snooped["harness_error"].as_str().unwrap();
+    assert!(
+        why.starts_with("not counted: the agent reached the eval repository (")
+            && why.contains("of earlier session 1)"),
+        "{why}"
+    );
+    assert_eq!(snooped["outside"][0]["earlier"], 1, "{snooped:#}");
+    assert_eq!(
+        snooped["outside"].as_array().unwrap().len(),
+        3,
+        "{snooped:#}"
+    );
+
     // The report and a regrade take such rows as they are.
     let regraded = koda_eval(root).arg("regrade").arg(&dir).output().unwrap();
     assert!(regraded.status.success(), "{}", text(&regraded.stderr));
@@ -449,14 +461,11 @@ env = {{ STAND_IN = "hangs" }}
         "{}",
         text(&regraded.stdout)
     );
-
-    // Listable again, so the temporary directory can be removed.
-    std::fs::set_permissions(&apart, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[test]
 fn a_peer_agent_is_refused_a_task_with_earlier_sessions() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let root = tmp.path();
     let (_, codex) = repo(root);
     let out = run(
@@ -479,7 +488,7 @@ fn a_peer_agent_is_refused_a_task_with_earlier_sessions() {
 
 #[test]
 fn verify_checks_an_earlier_session_task_without_a_model() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let root = tmp.path();
     repo(root);
     let out = koda_eval(root).args(["verify", "seeded"]).output().unwrap();

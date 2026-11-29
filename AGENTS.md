@@ -16,6 +16,11 @@ notes are not needed and must not be copied into commits or public docs.
   `src/keys.rs`, which reads API keys from koda's keystore
   (`<config dir>/db/koda.db`, table `kv_store`, rows `apikey:<ENV_NAME>`) so
   isolated runs can authenticate; keep that the only place that looks inside.
+- **A run finds nothing about itself or another run.** Its folder's path
+  names nothing, its build directory starts from the task's start state
+  alone, the folders around it can't be listed, and what its agent reached
+  outside is checked afterwards (README, "What a run can see"). Don't hand
+  an agent a path, a name or a file that says which task or variant it is.
 - **A task joins a suite only after `verify` says it is fair.** Its hidden
   tests fail where the agent starts and pass on the solution.
 - **Hidden tests must accept any correct answer.** Assert on behavior, not on

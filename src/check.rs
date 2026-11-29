@@ -135,6 +135,22 @@ pub fn run(task: &Task, project: &Path, target_dir: &Path, log: &Path) -> Result
         .command
         .as_deref()
         .context("task has no check command")?;
+    let limit = Duration::from_secs(task.spec.check.timeout_secs);
+    let done = run_command(command, project, target_dir, log, limit)?;
+    let text = String::from_utf8_lossy(&std::fs::read(log)?).into_owned();
+    Ok(outcome(done.exit, done.timed_out, &text))
+}
+
+/// Run a task's `command` in `project` as its check runs: through `sh`,
+/// with the build environment only, building into `target_dir`, its output
+/// in `log`.
+pub fn run_command(
+    command: &str,
+    project: &Path,
+    target_dir: &Path,
+    log: &Path,
+    limit: Duration,
+) -> Result<proc::Finished> {
     let out = File::create(log)?;
     let mut cmd = Command::new("sh");
     keep_task_env(&mut cmd);
@@ -145,9 +161,7 @@ pub fn run(task: &Task, project: &Path, target_dir: &Path, log: &Path) -> Result
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
         .stderr(out);
-    let done = proc::run_with_limit(&mut cmd, Duration::from_secs(task.spec.check.timeout_secs))?;
-    let text = String::from_utf8_lossy(&std::fs::read(log)?).into_owned();
-    Ok(outcome(done.exit, done.timed_out, &text))
+    proc::run_with_limit(&mut cmd, limit)
 }
 
 /// Give `cmd` only what a build needs from the harness's environment. A task's

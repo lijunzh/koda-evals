@@ -1,5 +1,7 @@
 //! `verify` leaves no solution or hidden test where an agent could read it.
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -31,7 +33,7 @@ fn verify(root: &Path) -> bool {
 
 #[test]
 fn a_fair_task_leaves_nothing_and_an_unfair_one_only_logs() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = common::tempdir();
     let root = tmp.path();
     let task = root.join("tasks/kata-largest");
     copy_dir(

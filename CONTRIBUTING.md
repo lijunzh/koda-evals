@@ -19,7 +19,9 @@ cargo run --locked -- verify kata-largest
 ```
 
 These commands list the task catalog and check one task against its broken and
-solved stages. They need no Koda checkout, model server, API key, or subscription.
+solved stages. `verify` and `run` make the harness cache's task folders
+(`~/.cache/koda-eval/work`, `seed`, `verify`) unlistable, so that one run's
+agent can't find another run: `ls` there is refused until `chmod u+r`. They need no Koda checkout, model server, API key, or subscription.
 The first build downloads Rust components and Cargo dependencies as needed.
 
 History tasks and variants built from Git refs also need a Koda checkout with
@@ -95,6 +97,17 @@ maintainer; CI does not run them.
 Tests and solutions in this repository are public. They are withheld from a
 trial's initial project, rather than a private benchmark holdout. Treat scores
 as public regression measurements.
+
+## What a run can see
+
+An agent reads its surroundings, so a harness change must not put anything
+there that says which run it is or holds an answer: no task id, variant or
+model in a path, an argument or an environment value; nothing built from a
+solution or a hidden test in the project; no way to list another run. The
+README's [What a run can see](README.md#what-a-run-can-see) has the rules
+and what is checked after a run; `tests/apart.rs` pins them with a stand-in
+agent that writes down what it was given, and `mock_e2e` checks what a real
+koda shows its model.
 
 ## Running someone else's task
 

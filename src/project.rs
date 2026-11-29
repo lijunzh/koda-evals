@@ -233,7 +233,8 @@ fn stamp_tree(dir: &Path, now: SystemTime) -> Result<()> {
     Ok(())
 }
 
-/// Clone the task's shared cargo target dir to `target`, the run's own.
+/// Clone the task's seed build directory (`seed.rs`) to `target`, the
+/// run's own.
 ///
 /// `stamp` alone isn't enough at `--jobs N`: a build another run of the
 /// task starts after this project was written is newer than its files
@@ -241,6 +242,8 @@ fn stamp_tree(dir: &Path, now: SystemTime) -> Result<()> {
 /// run that run's output. A clone keeps every run's packages to itself and
 /// still starts it with the task's compiled dependencies, whose fingerprints
 /// survive because `cp` keeps mtimes. Missing `shared` means a cold start.
+/// A run's own packages are compiled in any case: its project is at a new
+/// path with new mtimes.
 pub fn seed_target(shared: &Path, target: &Path) -> Result<()> {
     if !shared.is_dir() {
         return Ok(());
@@ -311,6 +314,12 @@ fn relative_files(dir: &Path) -> Result<Vec<String>> {
     walk(dir, dir, &mut out)?;
     out.sort();
     Ok(out)
+}
+
+/// Copy the folder `src` to `dst`, which is made.
+pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst).with_context(|| format!("create {}", dst.display()))?;
+    copy_dir(src, dst)
 }
 
 /// Copy `src` into `dst`, leaving out Python's bytecode caches: a fixture
