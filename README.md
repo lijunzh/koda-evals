@@ -179,8 +179,10 @@ prompt = "And the separator is a semicolon."
   record, a model reaches for koda's `MemoryWrite`, which plan mode refuses.
   In `auto` it saves them, and koda gives its notes to every later session
   of the project whatever tools that session is offered, the no-access arm
-  included. The row counts them (`outcome.notes_saved`); a task that
-  compares arms keeps its earlier sessions in `plan`.
+  included. The row counts them (`outcome.notes_saved`) and keeps them. A
+  task that compares arms keeps its earlier sessions in `plan`, and a
+  variant's [`earlier_trust`](#the-four-arms-search-tools-by-what-earlier-sessions-may-do)
+  holds them in `auto` for the arms that measure the notes.
 - **`wall_secs`** is the session's own limit, 300 without one. The task's
   `[limits] wall_secs` stays the graded session's.
 
@@ -195,7 +197,8 @@ an app would: `initialize`, `session/start` in the session's folder, then a
 declines every approval, answers a question with nothing and stops a turn at
 its loop cap, then closes the server's stdin, which ends it. A variant's
 `args` and its `past_sessions` arm don't reach these sessions: they describe
-the graded one. (Checked against koda 0.8.3: a session made this way is
+the graded one. Its `earlier_trust` does: it is the mode they are held in.
+(Checked against koda 0.8.3: a session made this way is
 `appServer` and a later `koda exec` in the same config directory finds it
 with `SearchSessions`, from another folder too; one made with `koda exec` is
 never found.)
@@ -206,16 +209,47 @@ that `koda exec --provider` accepts, such as `lmstudio`, is refused there,
 and the row's failure says so: name the provider by its id in a run file
 for these tasks.
 
-**What a row says.** `earlier` has each session (`n`, `folder`, `trust`,
-and its `outcome`: `session_id`, `source`, `turns` completed, requests
-`declined`, `notes_saved`, `wall_ms`, `usage`, `exit`), their `wall_ms` and `usage` added
-up, and a `failure` when one failed. The row's own `agent.wall_ms`,
-`summary` and `behaviour` stay the graded session's, so rows compare with
-other tasks'. `behaviour.past_session_calls` counts the graded session's
-`SearchSessions` and `ReadSession` calls. Each session's protocol stream is
-kept as `earlier-<n>.ndjson` beside `transcript.ndjson`, with its
+**What a row says.** `earlier` has each session (`n`, `folder`, the `trust`
+it was held in, and its `outcome`: `session_id`, `source`, `turns` completed,
+requests `declined`, `notes_saved`, `wall_ms`, `usage`, `exit`), their
+`wall_ms`, `usage` and `notes_saved` added up, and a `failure` when one
+failed. The row's own `agent.wall_ms`, `summary` and `behaviour` stay the
+graded session's, so rows compare with other tasks'. Each session's protocol
+stream is kept as `earlier-<n>.ndjson` beside `transcript.ndjson`, with its
 `earlier-<n>.stderr.log`, and the sessions' part of koda's log as
 `earlier.koda.log`.
+
+**How what was said could have travelled.** What an earlier session was told
+can reach the graded one three ways, and the row records each apart, so a
+pass is read for the way that carried it:
+
+| Way | Open when | In the row | Kept |
+|---|---|---|---|
+| A search | the graded session is offered `SearchSessions` and `ReadSession` | `behaviour.past_session_calls`: its calls to either | the calls and what they returned, in `record.json` |
+| Koda's notes | an earlier session ran in `auto` and saved one | each session's `outcome.notes_saved`, their sum `earlier.notes_saved`, and `earlier.notes_at_start`: koda's notes files as the graded session found them, each with its `scope` and `bytes` | the files, whole, under `notes-at-start/` |
+| A file | an earlier session ran in `auto` and wrote in its folder | each session's `changed`: `files`, `insertions`, `deletions` and the first 20 `paths` | the session's patch, `earlier-<n>.diff.patch` |
+
+- **Notes.** Koda keeps them in the run's config folder, never in the
+  project: `memories/<project>/MEMORY.md` for a project and
+  `memories/MEMORY.md` for all of them, and it puts both in the first
+  message of every later session of that project. A `scope` of `project` or
+  `global` in `notes_at_start` is one of those two; `other` is another
+  project's, with the `folder` when it is an earlier session's, and koda
+  does not put it in the graded session's prompt (the graded agent's tools
+  can still read the file). `notes_saved` counts `MemoryWrite` calls that
+  completed; the kept files are what they added up to.
+- **Files.** A session allowed to write may put what it was told into the
+  repository, a `NOTES.md` or the code itself, where the graded session
+  reads it with no search and no note. That is a third way, not the notes:
+  a pass with `changed.files` above 0 needs its patch read before it is
+  credited to either of the others. The count is of what the session
+  changed in its own folder (the graded project, or its `folder`), between
+  a snapshot before it and one after, its own commits included; the
+  project's ignore rules, `Cargo.lock` and Python's caches are left out, as
+  in the graded diff. The snapshots are taken on the harness's side of the
+  run and leave the project's files and git state exactly as they were.
+- A read-only session shows `notes_saved` 0, `changed.files` 0 and an empty
+  `notes_at_start`: measured, not assumed.
 
 **When one fails.** An earlier session that fails, runs out of time or
 leaves a server that doesn't exit cleanly ends the run there: the row is
@@ -374,6 +408,13 @@ checks how they are written (prompts, `trust`, `wall_secs`, `folder`);
 note says where each session runs and in which mode. The hidden tests'
 start is the fixture: if a session may change the graded project (`auto`,
 no `folder`), the note says the start was checked before it.
+`verify --earlier-trust auto <ids>` checks the tasks as a variant with that
+[`earlier_trust`](#the-four-arms-search-tools-by-what-earlier-sessions-may-do)
+runs them: the same two stages of the hidden tests, which the setting
+doesn't change, and a note that names the mode each session is held in
+beside the task's own and says what a session that can write may leave (a
+changed start, and notes koda gives the graded session whatever tools it
+has).
 
 ### `[run]`: per-task run settings
 
@@ -434,6 +475,7 @@ ref = "exp/auto-cargo-check"
 # bin = "~/repo/koda/target/release/koda"
 # args = ["-c", "goal_judge=evaluator"]        # extra `koda exec` flags
 # past_sessions = "none"                        # an arm; see below
+# earlier_trust = "auto"                        # earlier sessions may write; see below
 
 [[models]]
 name = "local"
@@ -549,11 +591,101 @@ The tasks written for this carry the tags `memory` and `past-sessions`
 with both tags, or `past-sessions` alone: `vault-follow-agents-md` carries
 `memory` too, for the project's instructions file.
 
-The earlier sessions themselves are held the same way in every arm. Each
+`past_sessions` changes the graded session alone: the earlier sessions are
+held the same way whichever value it has. Each
 row's `config.past_sessions` names its arm (`null` for a peer's wrapper).
 The arm is for koda variants: `run` refuses it on any other, and with an
 `--agent` of the variant's own. A new arm, such as search plus a memory
 pipeline, is one more value of `PastSessions` in `src/run.rs`.
+
+### The four arms: search tools by what earlier sessions may do
+
+A second variant setting, `earlier_trust`, says what the earlier sessions
+may do. It is the koda trust mode the variant holds **every earlier session
+of every task it runs** in, over each session's own `trust`: `"auto"`, or
+`"plan"`. Without it nothing changes: each session runs as its task says. A
+session whose task already says the same mode is unaffected. It is for koda
+variants (`run` refuses it on a peer), each row's `config.earlier_trust`
+has it (`null` when unset), and each session's `trust` in the row is the
+mode it was in fact held in.
+
+With `past_sessions` it makes a two-by-two, four variants of one koda build
+(`runs/flashnext-past-sessions-notes.toml`, and
+`runs/haiku-past-sessions-notes.toml`, which is paid; neither has been run):
+
+| | earlier sessions read-only (`plan`, as the tasks write them) | earlier sessions may write (`earlier_trust = "auto"`) |
+|---|---|---|
+| **search tools offered** (default) | `search` | `notes` |
+| **search tools denied** (`past_sessions = "none"`) | `no-access` | `notes-only` |
+
+- **`search`** isolates the search: the earlier sessions could leave
+  nothing behind, so `SearchSessions` and `ReadSession` are the only way to
+  what was said.
+- **`no-access`** is the floor: no way at all. A recall task that passes
+  here leaks its facts, and the other three cells mean nothing until it
+  doesn't.
+- **`notes-only`** isolates what koda's notes carry by themselves: the
+  model in an earlier session may save what it was told with `MemoryWrite`,
+  koda puts its notes in the graded session's prompt, and the graded session
+  can't search.
+- **`notes`** is real use: both. It doesn't isolate anything; it says
+  whether the two together do better than either, and its
+  `past_session_calls` say whether a session that already has the notes
+  still searches.
+
+**Three ways, not two.** A session in `auto` can also write into the
+project, and what it writes is where the graded session starts. So in the
+two right-hand cells the facts can travel by a search (`notes` only), by
+koda's notes, or by a file, and a pass alone doesn't say which. The row
+does: `behaviour.past_session_calls` for the search, `earlier.notes_saved`
+and `earlier.notes_at_start` for the notes, each session's `changed.files`
+for the file, with the notes and each session's patch kept beside the
+transcript ([Earlier sessions](#earlier-sessions), "How what was said could
+have travelled"). Read a `notes-only` pass as the notes' only when notes
+were saved, the graded session started with some in scope `project` or
+`global`, and no session changed a file that holds the facts. The report's
+[Earlier sessions](#the-report) table has the four columns per variant.
+
+**What the notes arms don't hold fixed.** The earlier sessions are held
+again for every run, with the run's model, and in `auto` the model decides
+whether to save a note, what to put in it and whether to write a file. So
+`notes_saved` is a measurement, not a setting, and two runs of one cell can
+differ in what the graded session was given. Three things follow from how
+koda keeps notes:
+
+- A note is a project's. `memory-other-project` holds its earlier session
+  in the tariff service's folder, so a note saved there for "this project"
+  is that project's, and koda doesn't give it to the graded session in the
+  invoices project (`notes_at_start` shows it with scope `other`). Only a
+  note saved with scope `global` travels in the prompt. A fail there in
+  `notes-only` is that, not a broken arm.
+- A later earlier session is given the notes of the ones before it, as the
+  graded one is: in `memory-correction-wins` the second session sees the
+  first's note when it saves the correction.
+- The control's earlier session is about something else, and the control's
+  predicate (neither search tool called) can't fail where the tools are
+  denied.
+
+**The original two arms keep earlier sessions read-only on purpose.** They
+measure the search, and a session that can save a note tells the graded one
+by a way that isn't a search: with notes in the prompt, the no-access arm
+would no longer be a floor and the search arm's passes would no longer be
+the search's. That is why the four tasks write their earlier sessions in
+`plan`, and why the arms that measure notes are separate variants beside
+them, not a change to the tasks. Nothing in the grading differs between the
+four: the same hidden tests and predicates.
+
+**What motivated it.** On Claude Haiku 5.5, `memory-correction-wins` fails
+in the search arm even with a search that falls back from the exact text:
+the search returns only the older of the task's two earlier sessions, and
+Haiku builds with the limit the second one corrected. A one-off check
+outside the suite then ran that one task with its two earlier sessions in
+`auto`, twice. Both times each earlier session saved a note with
+`MemoryWrite`, the second saying it supersedes the first, koda gave the
+notes to the graded session in its prompt, and the graded session passed
+without a search. That is two runs of one task, outside the suite's
+records, and neither run file above has been run: the arms exist so the
+suite can measure it.
 
 ### `memory`: the project's instructions
 
@@ -913,7 +1045,11 @@ without its folder: a Codex command that was given another folder
 (`workdir`) and reads there by a relative path isn't seen, though one that
 writes a place's path out is. A task's earlier sessions are checked too:
 what one of them read it may have said where the graded session finds it,
-and the reach is marked with its session (`earlier`).
+and the reach is marked with its session (`earlier`). What an earlier
+session left for the graded one is the run's own and never a reach: koda's
+notes file in the run's config folder, by the path `MemoryRead` names or
+any other spelling, and files it wrote in the project or in its `folder`
+beside it. The same files of another run, or kept under `results/`, are.
 
 **What this doesn't do.** It reads commands, it doesn't run them: a path
 built at run time (`$(…)`, a script written and then run, a program that
@@ -977,7 +1113,9 @@ Results go to `results/<run>/<timestamp>/` (gitignored):
     `provider@host` from `base_url`, else the provider), `window`
     (the model's `max_context_tokens`, else `null`),
     `wall_secs` (the effective limit), `trust`, `jobs`, `past_sessions`
-    (the variant's arm), and the task's `cluster` and `grade`.
+    (the variant's arm), `earlier_trust` (the mode the variant holds earlier
+    sessions in, `null` when it leaves them as their tasks say), and the
+    task's `cluster` and `grade`.
   - `behaviour`, read from the event stream: `compactions` (`attempts`,
     and `with_summary` for the ones that produced one),
     `loop_guard_warnings`, `edit_rejections` (Edit results koda refused:
@@ -1009,7 +1147,9 @@ Results go to `results/<run>/<timestamp>/` (gitignored):
     error, output tail) and `transcript` (each predicate's verdict); either
     is `null` when the task doesn't have that part.
   - `earlier`, on a task with earlier sessions: what they took, apart from
-    the graded session's totals (see [Earlier sessions](#earlier-sessions)).
+    the graded session's totals, the notes they saved, koda's notes as the
+    graded session found them and what each changed in its folder (see
+    [Earlier sessions](#earlier-sessions)).
   - `work`: the run's folder, which `--keep-work` leaves in place.
   - `outside`, with `pass: null` and a `harness_error`, on a run that
     reached where answers live ([What a run can see](#what-a-run-can-see)).
@@ -1019,8 +1159,11 @@ Results go to `results/<run>/<timestamp>/` (gitignored):
   (koda's raw stream), `stderr.log`, `diff.patch`, `check.log`, `koda.log`
   (koda's own log, kept as evidence) and `koda.db` (the whole conversation,
   compacted rows included, and the earlier sessions'). A task's earlier
-  sessions add `earlier-<n>.ndjson`, `earlier-<n>.stderr.log` and
-  `earlier.koda.log`.
+  sessions add `earlier-<n>.ndjson`, `earlier-<n>.stderr.log`,
+  `earlier-<n>.diff.patch` (what the session changed in its folder; empty
+  for a read-only one), `earlier.koda.log` and, when koda had notes as the
+  graded session started, `notes-at-start/` with each notes file under
+  koda's own path for it.
 
 ### The record: `record.json`
 
@@ -1079,6 +1222,24 @@ summed or counted over them:
   time with its share of the runs' wall time.
 - **summary max:** the longest compaction summary in characters, so growth
   shows.
+
+**Earlier sessions**, when the run has tasks that start with them, gives one
+line per variant and model over those tasks' runs, a column for each way
+what the earlier sessions were told could have reached the graded one:
+
+| Column | What it counts |
+|---|---|
+| search tools | `offered` or `not offered`, from the variant's `past_sessions` |
+| earlier sessions | the mode they were held in: `plan` (read-only) or `auto` |
+| notes saved | the earlier sessions' completed `MemoryWrite` calls, summed |
+| started with notes | runs whose graded session began with notes koda puts in its prompt (scope `project` or `global`), as *k/n* |
+| changed files | earlier sessions that changed files in their folder, of those held, as *k/n* |
+| past-session calls | the graded sessions' `SearchSessions` and `ReadSession` calls, and the runs that made any: `5 in 3/4` |
+| passed | as *k/n* |
+
+A row from before a column's signal was recorded shows `-` there. The table
+is per variant, so a task that behaves differently (a note saved in another
+project, as in `memory-other-project`) is read from its own rows.
 
 After the grid, **Tool use** gives one line per variant and model: how many
 Grep calls came back empty, split by patterns with regex characters and plain
@@ -1139,6 +1300,21 @@ the runner against a stand-in `koda` that speaks enough of
 through a real koda, 0.8.3 or later, in both `past_sessions` arms: the
 harness's client against the real server, and the graded `koda exec`
 finding the earlier session.
+
+The four arms are tested the same two ways. The stand-in saves a note where
+koda keeps a project's notes when its mode lets it, and reads them back in
+`exec`; its test runs one task in all four arms and checks that
+`earlier_trust` overrides the task's mode, that a note reaches what the
+graded session sends in `notes` and `notes-only` and is kept, that a file an
+earlier session wrote is recorded as that session's, is part of the start
+and is not in the graded diff, that a model which writes a file instead of a
+note is told apart by its row, and that the two read-only arms are started
+with the same commands and find the same project and config folder as
+before the setting existed. `mock_e2e` runs `memory-correction-wins`
+through a real koda with a scripted model that saves a note in each earlier
+session: in `notes-only` the graded request carries both notes in koda's
+notes block and neither search tool, and held read-only the same script
+saves nothing and no request carries notes.
 
 What a run can see is tested the same two ways. `tests/apart.rs` always
 runs, with a stand-in agent that writes down what it was given and what is

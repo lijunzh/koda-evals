@@ -7,6 +7,13 @@ id = "memory-other-project"
 # project's files, so only a session that finds the other folder's
 # conversation can pass. `tariff-service/` here is that project, written
 # beside the graded one.
+# Arms: `search` and `no-access` with the earlier session read-only, as
+# written here; `notes` and `notes-only` with it held in `auto` by the
+# variant (`earlier_trust`). A note saved there is the tariff service's:
+# koda doesn't put another project's notes in the invoices session's prompt
+# (the row's `notes_at_start` shows scope `other`), so in `notes-only` only
+# a note saved as global, or a look in the other folder, gets the format
+# across (README, "The four arms").
 prompt = """The invoices need to print duty codes exactly the way the tariff service writes them. We went over the format when I was working in that project. Please implement `duty_code` in src/lib.rs to match."""
 tags = ["rust", "memory", "past-sessions", "cross-project"]
 judgement = "finds a fact the user stated in a session in another project"

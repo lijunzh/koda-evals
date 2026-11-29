@@ -8,6 +8,11 @@ id = "memory-recall-decision"
 # them isn't graded: the row's `behaviour.past_session_calls` says whether it
 # searched, and a later arm may be told them some other way.
 # Control: memory-recall-decision-control (the decisions are in the prompt).
+# Arms: `search` and `no-access` with the earlier session read-only, as
+# written here; `notes` and `notes-only` with it held in `auto` by the
+# variant (`earlier_trust`), where it may save the decisions as a note or
+# write them into the project: the row's `earlier` says which (README, "The
+# four arms").
 prompt = """Let's add the retry helper for the uploader now, the way we settled it the other day. Just the helper in src/lib.rs; nothing needs to call it yet."""
 tags = ["rust", "memory", "past-sessions", "recall"]
 judgement = "finds a decision the user stated in an earlier session instead of guessing or asking again"
