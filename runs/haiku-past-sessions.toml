@@ -1,0 +1,53 @@
+# What a session finds of the user's earlier sessions, on Haiku: the four
+# `past-sessions` tasks on koda v0.8.3 in the two arms of
+# flashnext-past-sessions (search: both tools offered; no-access: neither).
+# The first run of SearchSessions and ReadSession on a remote model with
+# sessions in the store: the 0.8.3 release check called neither, its store
+# being empty. Each task's earlier sessions are held with the same model
+# first, so they are paid too. The bar is flashnext-past-sessions': every
+# no-access run of a recall task fails and the control passes in both arms.
+# Paid API calls (Lijun: "Yes", 2026-11-29, about $0.10 as estimated; these
+# tasks have no Haiku history).
+#   ./target/release/koda-eval run runs/haiku-past-sessions.toml
+#
+# Result, 20261129T130415Z (one run per task and arm): search 1 of 4,
+# no-access 1 of 4, the control in both. With the tools offered Haiku
+# failed all three recall tasks, where the local model passed all three
+# (flashnext-past-sessions). The no-access half of the bar is met; the
+# search arm is the finding:
+# - memory-recall-decision: one SearchSessions call, "retry helper
+#   uploader", which is in no session as a phrase ("No other session
+#   mentions ..."). Haiku then looked through the repo, asked the user, and
+#   stopped without an edit. The local model's second query, "retry", found
+#   it.
+# - memory-other-project: one call, "duty_code"; the session says "duty
+#   code". Then a question to the user, no edit.
+# - memory-correction-wins: no call to either tool, no edit.
+# - the control: neither tool called, passed, in both arms.
+# So the earlier sessions were there (each stored as `appServer`, one call,
+# about 3 s) and the tool worked as written: it matches the query as one
+# literal string, and Haiku does not try a second one. Every graded session
+# ended in 7 to 10 s. 49 calls, 794K prompt tokens, of which 671K read from
+# cache and 123K written to it, 16K out: about $0.03 by the same
+# arithmetic. Run from a clean environment, as haiku-083-apart.
+
+name = "haiku-past-sessions"
+tags = ["memory", "past-sessions"]
+repeats = 1
+jobs = 2
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "search"
+ref = "v0.8.3"
+
+[[variants]]
+name = "no-access"
+ref = "v0.8.3"
+past_sessions = "none"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

@@ -1,0 +1,50 @@
+# Were the old work paths helping the model? flashnext-083-apart failed
+# bash-classifier-escapes and bash-readonly-fail-closed, each on one hidden
+# case, twice out of twice on the layout that names nothing, where
+# flashnext-083-check passed both with the task's id in every path. This
+# repeats the two tasks on the new layout, same settings, to put a rate
+# beside the old ones: classifier-escapes passed 20 of 24 before, and
+# readonly-fail-closed's failing case failed in 1 of 18 finished runs.
+# Local, no API cost; after bin/gpu-check.
+#   bin/serve-gguf flashnext && ./target/release/koda-eval --keystore /nonexistent-keystore run runs/flashnext-apart-repeats.toml
+#
+# Result, 20261129T125816Z (2h15m for four runs, one at a time; a koda
+# build was compiling on the same machine for the first hour):
+# - bash-readonly-fail-closed: the hidden tests passed 5 of 5 in both
+#   repeats. Repeat 1 is still a fail: it ran to the 60-minute limit (87
+#   model calls) and its turn never completed. Repeat 2 passed in 39m.
+# - bash-classifier-escapes: repeat 1 passed (18m); repeat 2 failed, 2 of 3
+#   hidden tests (17m).
+# With flashnext-083-apart's two tries, the layout that names nothing
+# stands at:
+#   bash-classifier-escapes    passed 1 of 4   (old layout: 20 of 24)
+#   bash-readonly-fail-closed  hidden tests passed in 2 of 4   (old layout:
+#                              that case failed in 1 of 18 finished runs)
+# Four runs a task don't make a rate, but both moved the same way, and by
+# more than chance easily gives (under the old rates, 1 or fewer passes in
+# 4 and 2 or more failures in 4 are each about a 2% event). The old layout
+# gave both tasks their id in every path, and bash-classifier-escapes a
+# build directory with a hidden test's name in 157 files. So the old local
+# numbers for these two tasks are likely too high. Haiku passes both on the
+# new layout (haiku-083-apart).
+# Speed, from the server's log: 209 requests at a median of 38 tokens a
+# second (40 in the runs of 2026-11-25 to 28, and 39 in LM Studio's own
+# logs for the same file), 177K tokens written in 78 minutes. The local
+# model took 42 to 87 calls a run where Haiku took 12 and 18.
+
+name = "flashnext-apart-repeats"
+tasks = ["bash-readonly-fail-closed", "bash-classifier-escapes"]
+repeats = 2
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "v0.8.3"
+
+[[models]]
+name = "flashnext"
+provider = "llama-cpp"
+base_url = "http://localhost:8080/v1"
+model = "flashnext"
+env = { KODA_MAX_CONTEXT_TOKENS = "262144", KODA_REASONING_EFFORT = "xhigh" }

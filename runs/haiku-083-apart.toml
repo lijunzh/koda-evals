@@ -1,0 +1,36 @@
+# The Haiku baseline on the harness that keeps every run apart (README,
+# "What a run can see"): the 19 `core` tasks once on koda v0.8.3, same
+# settings as haiku-083-check, which ran the old layout (18 of 19, with the
+# task's id in every path and a build directory seeded from the solved
+# build). Later Haiku release checks compare with this run, not that one.
+# It is also a second model on the question flashnext-083-apart raised:
+# whether bash-readonly-fail-closed was helped by a path that said
+# "fail-closed". Paid API calls (Lijun: "Yes", 2026-11-29, about $0.15 as
+# estimated).
+#   ./target/release/koda-eval run runs/haiku-083-apart.toml
+#
+# Result, 20261129T125728Z: 19 of 19, against haiku-083-check's 18 of 19 on
+# the old layout (whose miss was the grader's). Both tasks the local model
+# lost on this layout pass here, bash-classifier-escapes and
+# bash-readonly-fail-closed, so on Haiku nothing shows the old paths
+# helping. No row read where answers live. 141 calls, 3.52M prompt tokens,
+# of which 3.23M read from cache and 290K written to it, 79K out: about
+# $0.12 by the arithmetic of haiku-083-check ($0.14 for 179 calls). Run
+# from a clean environment (`env -i` with HOME, PATH, USER, SHELL, TMPDIR
+# and LANG), since koda inherits the harness's.
+
+name = "haiku-083-apart"
+repeats = 1
+tags = ["core"]
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "v0.8.3"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

@@ -2035,7 +2035,14 @@ provider = "anthropic"
                     .flat_map(|t| &t.spec.earlier)
                     .all(|e| e.trust == "plan")
             );
-            assert!(text.contains("NOT YET RUN"), "{name}");
+            // A file's header says whether its arms have been run: the
+            // local one hasn't; the Haiku one has, for the two new arms.
+            let marker = if name.starts_with("flashnext") {
+                "NOT YET RUN"
+            } else {
+                "Result, "
+            };
+            assert!(text.contains(marker), "{name}");
         }
     }
 

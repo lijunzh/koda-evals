@@ -6,13 +6,38 @@
 #   search tools offered  search                 notes
 #   search tools denied   no-access              notes-only
 #
-# PAID, AND NOT YET RUN. Every run calls Anthropic's API, the earlier
-# sessions included (each is held with the same model, once per arm), so
-# it needs Lijun's yes with an estimate first. The two-arm Haiku run of
-# these tasks on 2026-11-29 made 49 calls for about $0.03; four arms are
-# twice the runs, and an earlier session that saves a note makes a call or
-# two more, so expect about $0.10, to be estimated again before the run.
-# Nothing below is a result.
+# PAID. Every run calls Anthropic's API, the earlier sessions included
+# (each is held with the same model, once per arm), so it needs Lijun's yes
+# with an estimate first.
+#
+# Result, 20261129T145727Z: the two new arms only, one run per task (Lijun:
+# "Use haiku", 2026-11-29, about $0.06 as estimated; 58 calls, 967K prompt
+# tokens, of which 816K read from cache and 151K written to it, 21K out:
+# about $0.04 by the arithmetic of haiku-083-check). The two read-only
+# arms were not run from this file: the search arm's figures below are
+# haiku-past-sessions-fallback's, on 6c73e69, the same tree as 6abae96;
+# no-access has not been run on this build (1 of 4 on v0.8.3, the control).
+#                         read-only              may write
+#   search tools offered  search      3 of 4     notes       4 of 4
+#   search tools denied   no-access   (not run)  notes-only  2 of 4
+# - memory-correction-wins passes in both new arms on notes alone: each of
+#   its two earlier sessions saved one, the graded session started with
+#   them (`notes_at_start` scope project) and made no search. It is the
+#   task the search arm fails.
+# - memory-recall-decision passes in `notes` by search (2 calls) and fails
+#   in `notes-only`: its earlier session saved no note. Told "Just confirm
+#   you've got that", Haiku confirmed and saved nothing.
+# - memory-other-project passes in `notes` by search (2 calls) and fails in
+#   `notes-only`, as expected: its note was saved, but for the other
+#   project (`notes_at_start` scope other), which koda does not send.
+# - the control passes in both, with no search.
+# No earlier session changed a file in the project (`changed.files` 0 in
+# all), so no pass came by that route.
+# So on Haiku the two routes cover different tasks and neither covers all
+# four alone: notes carried the correction, search carried the other two,
+# and with both open all four pass. Whether a note exists is up to the
+# model: Haiku saved one in 3 of the 5 earlier sessions of each arm. One
+# run a cell: it shows which route carried which task, not a rate.
 #
 # Why it exists. On Haiku the search arm fails memory-correction-wins even
 # with a search that falls back from the exact text: Haiku searched for
