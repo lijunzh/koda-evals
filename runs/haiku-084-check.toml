@@ -1,0 +1,34 @@
+# 0.8.4 release check on Haiku (Lijun: "Yes, run both", 2026-11-29, about
+# $0.30 with the compaction check as estimated; the local Flash-Next check
+# skipped at his call, LM Studio holding the GPU). The candidate is
+# lijunzh/koda cargo-update-084 0c8f328 (main 14a4329 plus #1913, the cargo
+# update). Since 0.8.3: Koda's notes sent apart from the instruction files
+# (#1901), the notes vault in the instructions (#1907), the context
+# breakdown measured on every request (#1906), and the select! races (#1908).
+# Same settings as haiku-083-check; compare with haiku-083-apart (19 of 19,
+# the new layout's baseline). Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-084-check.toml
+#
+# Result, 20261129T214209Z: 18 of 19. The miss is bash-classifier-escapes's
+# known hidden case, `env PATH=/tmp ls /` left read-only, which Haiku also
+# missed at 0.7.13, 0.7.14 and 0.8.0 (it passed in haiku-083-check and
+# haiku-083-apart). 152 calls, 4.20M prompt tokens, of which 3.89M read from
+# cache and 315K written to it, 83K out: about $0.12, my arithmetic at $0.10
+# and $0.50 a million (cache reads 0.1x, writes 1.25x). Mean tokens 20,970
+# (0.8.3: 21,321).
+
+name = "haiku-084-check"
+repeats = 1
+tags = ["core"]
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "0c8f328"  # lijunzh/koda cargo-update-084 (#1913): main 14a4329 plus the cargo update
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

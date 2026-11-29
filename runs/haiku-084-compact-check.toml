@@ -1,0 +1,31 @@
+# 0.8.4 release check, compaction (Lijun: "Yes, run both", 2026-11-29): one
+# run of behaviour-spec-after-compact on the release candidate. #1906
+# measures the context breakdown on every request and reworked how the
+# session builds its prompt, and #1901 moved Koda's notes out of the
+# instruction files, close enough to context accounting that the trigger
+# rule applies. The task pins a 32K window, so it compacts. Last run:
+# haiku-070-compact-check, passed in 2m51s with four compactions. Paid API
+# calls, about $0.10-0.15.
+#   ./target/release/koda-eval run runs/haiku-084-compact-check.toml
+#
+# Result, 20261129T214929Z: passed, 4m01s. Eight compactions, all
+# completed, with summaries of 1.4-2.7K tokens; 32 model calls (0.7.0: four
+# compactions in 26 calls). The mean prompt per call is the same, about 20K
+# tokens (0.7.0: 524K over 26; here 641K over 32), so the run made more calls
+# and compacted more often, not a larger prompt. 459K read from cache, 181K
+# written, 61K out: about $0.06.
+
+name = "haiku-084-compact-check"
+tasks = ["behaviour-spec-after-compact"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "0c8f328"  # lijunzh/koda cargo-update-084 (#1913): main 14a4329 plus the cargo update
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
