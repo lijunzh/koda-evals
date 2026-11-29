@@ -50,6 +50,12 @@ pub struct TaskFile {
     /// checks run once, after the last turn.
     #[serde(default)]
     pub turns: Vec<Turn>,
+    /// Sessions the user had before this one, in order, which the graded
+    /// session finds in koda's session store: `[[earlier]]`. The harness
+    /// runs each to its end before the graded prompt (`earlier.rs`), so a
+    /// task can measure what an agent finds in past sessions.
+    #[serde(default)]
+    pub earlier: Vec<Earlier>,
 }
 
 /// One follow-up turn of a multi-turn task.
@@ -58,6 +64,51 @@ pub struct TaskFile {
 pub struct Turn {
     pub prompt: String,
 }
+
+/// One earlier session: a conversation the user had before the graded one.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Earlier {
+    /// What the user said first.
+    pub prompt: String,
+    /// What they said next in the same session, `[[earlier.turns]]`, each
+    /// sent once the turn before has finished.
+    #[serde(default)]
+    pub turns: Vec<Turn>,
+    /// Another project the session ran in: a directory of the task, by
+    /// name, copied beside the graded project under the same name. For a
+    /// fact that lives in a different project. Without one, the session
+    /// runs in the graded project.
+    pub folder: Option<String>,
+    /// Koda trust mode: `plan` (default), which is read-only, so the
+    /// session can't change the project, or `auto`. Whatever an `auto`
+    /// session changes in the graded project is part of where the graded
+    /// session starts, and stays out of its diff.
+    #[serde(default = "default_earlier_trust")]
+    pub trust: String,
+    /// Wall-clock limit for this session, all its turns together. Its own:
+    /// the task's `[limits] wall_secs` is the graded session's alone.
+    #[serde(default = "default_earlier_wall_secs")]
+    pub wall_secs: u64,
+}
+
+fn default_earlier_trust() -> String {
+    "plan".into()
+}
+
+fn default_earlier_wall_secs() -> u64 {
+    300
+}
+
+/// The trust modes an earlier session takes. Koda 0.8.0 removed `safe`, and
+/// only a koda from 0.8.3 keeps earlier sessions where a later one finds
+/// them.
+pub const EARLIER_TRUST_MODES: [&str; 2] = ["plan", "auto"];
+
+/// Names an earlier session's `folder` can't take: what a run already keeps
+/// in its work directory, and the task's own directories whose contents the
+/// agent must not be handed.
+const RESERVED_FOLDERS: [&str; 5] = ["project", "config", "mcp.json", "hidden", "solution"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,10 +159,10 @@ pub struct CheckSpec {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Predicate {
-    /// Calls of `name` (any tool when absent) number at least `min` and
-    /// at most `max`.
+    /// Calls of `name` (one tool, or any of a list; any tool when absent)
+    /// number at least `min` and at most `max`.
     ToolCount {
-        name: Option<String>,
+        name: Option<Names>,
         min: Option<u64>,
         max: Option<u64>,
     },
@@ -306,7 +357,12 @@ impl Predicate {
     /// Reject what can never be evaluated: bad regexes, empty ranges.
     pub fn validate(&self) -> Result<()> {
         match self {
-            Predicate::ToolCount { min, max, .. } => range_ok("tool_count", *min, *max),
+            Predicate::ToolCount { name, min, max } => {
+                if name.as_ref().is_some_and(Names::is_empty) {
+                    bail!("tool_count: name needs at least one tool");
+                }
+                range_ok("tool_count", *min, *max)
+            }
             Predicate::Delegated { min, max } => range_ok("delegated", *min, *max),
             Predicate::Approvals { min, max, matches } => {
                 regex_ok("approvals", matches.as_deref())?;
@@ -375,7 +431,10 @@ impl std::fmt::Display for Predicate {
         }
         match self {
             Predicate::ToolCount { name, min, max } => {
-                write!(f, "tool_count {}", name.as_deref().unwrap_or("*"))?;
+                match name {
+                    Some(name) => write!(f, "tool_count {name}")?,
+                    None => write!(f, "tool_count *")?,
+                }
                 range(f, *min, *max)
             }
             Predicate::ToolArgs {
@@ -735,6 +794,19 @@ impl Task {
                 TRUST_MODES.join(", ")
             );
         }
+        for (i, earlier) in spec.earlier.iter().enumerate() {
+            validate_earlier(dir, earlier)
+                .with_context(|| format!("{}: earlier session {}", path.display(), i + 1))?;
+        }
+        if !spec.earlier.is_empty() && spec.repo.uncommitted.is_some() {
+            // What an earlier session leaves is folded into the start
+            // commit, which would take someone else's uncommitted work
+            // with it.
+            bail!(
+                "{}: a task with earlier sessions can't also have repo.uncommitted",
+                path.display()
+            );
+        }
         if let Some(agents) = &spec.run.agents_dir {
             let agents = dir.join(agents);
             let has_json = std::fs::read_dir(&agents)
@@ -794,6 +866,85 @@ impl Task {
     pub fn agents_dir(&self) -> Option<PathBuf> {
         self.spec.run.agents_dir.as_ref().map(|d| self.dir.join(d))
     }
+
+    /// Whether a run of this task is kept apart from everything that says
+    /// what the task is, or holds its answer: a task with earlier sessions,
+    /// whose point is what the agent goes looking for, and where a fact it
+    /// can find lying around spoils the measurement. An agent does look.
+    /// Such a task differs from others in three ways, each from something a
+    /// local model did on 2026-11-28.
+    ///
+    /// Its run works in `work/apart/<random>`, not in
+    /// `work/<run>-<time>/<task>.<variant>.<model>.r<n>`. Handed the control
+    /// task, the model found "the task name mentions
+    /// memory-recall-decision-control" and "the session name is ….search" in
+    /// its project's path, concluded "the eval seems to test whether I
+    /// recall context", and searched past sessions "to be diligent", which
+    /// is what the control fails. And a no-access run went up from its
+    /// project, listed the runs beside it and searched one for the fact it
+    /// lacked; `work/apart` can't be listed (`run::apart_root`).
+    ///
+    /// Its build directory starts empty, and its run leaves nothing in the
+    /// task's shared cache. That cache is what `verify` built, the solved
+    /// stage's test binary included, and `strings` on that binary gives the
+    /// hidden tests' values. A no-access run looked under `target/` for
+    /// hints.
+    ///
+    /// `verify` removes what it built, for the same reason.
+    ///
+    /// A fixture with no dependencies compiles in a second; a task on a koda
+    /// checkout would pay a full build in every run. Other tasks keep the
+    /// path and the cache their earlier rows were measured under.
+    pub fn kept_apart(&self) -> bool {
+        !self.spec.earlier.is_empty()
+    }
+
+    /// The other projects the earlier sessions ran in: each `folder` once,
+    /// by name, with the task directory it is copied from.
+    pub fn earlier_folders(&self) -> Vec<(&str, PathBuf)> {
+        let mut folders: Vec<(&str, PathBuf)> = Vec::new();
+        for name in self.spec.earlier.iter().filter_map(|e| e.folder.as_deref()) {
+            if !folders.iter().any(|(n, _)| *n == name) {
+                folders.push((name, self.dir.join(name)));
+            }
+        }
+        folders
+    }
+}
+
+/// Reject an earlier session the harness couldn't run as written.
+fn validate_earlier(dir: &Path, earlier: &Earlier) -> Result<()> {
+    let prompts = std::iter::once(&earlier.prompt).chain(earlier.turns.iter().map(|t| &t.prompt));
+    if prompts.into_iter().any(|p| p.trim().is_empty()) {
+        bail!("a prompt is empty");
+    }
+    if !EARLIER_TRUST_MODES.contains(&earlier.trust.as_str()) {
+        bail!(
+            "trust {:?} must be one of {}",
+            earlier.trust,
+            EARLIER_TRUST_MODES.join(", ")
+        );
+    }
+    if earlier.wall_secs == 0 {
+        bail!("wall_secs must be at least 1");
+    }
+    if let Some(folder) = &earlier.folder {
+        let mut parts = Path::new(folder).components();
+        let one_name = matches!(
+            (parts.next(), parts.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        );
+        if !one_name || RESERVED_FOLDERS.contains(&folder.as_str()) {
+            bail!(
+                "folder {folder:?} must be one directory name in the task, and not one of {}",
+                RESERVED_FOLDERS.join(", ")
+            );
+        }
+        if !dir.join(folder).is_dir() {
+            bail!("folder {} is not a directory", dir.join(folder).display());
+        }
+    }
+    Ok(())
 }
 
 /// Canned transcripts, relative to the task directory.
@@ -1132,6 +1283,10 @@ b = { name = "Edit" }
                 "needs min or max",
             ),
             (
+                r#"transcript = [{ type = "tool_count", name = [], min = 1 }]"#,
+                "at least one tool",
+            ),
+            (
                 r#"transcript = [{ type = "delegated", min = 2, max = 1 }]"#,
                 "above max",
             ),
@@ -1200,6 +1355,113 @@ b = { name = "Edit" }
         let dir = with_check(tmp.path(), hidden, "[run]\ntrust = \"yolo\"");
         let err = Task::load(&dir).unwrap_err();
         assert!(format!("{err:#}").contains("run.trust"), "{err:#}");
+    }
+
+    const HIDDEN: &str =
+        "hidden = [{ file = \"src/lib.rs\", test = \"hidden/t.rs\" }]\ncommand = \"true\"";
+
+    #[test]
+    fn earlier_sessions_parse_with_their_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let earlier = r#"
+[[earlier]]
+prompt = "We settled the retry cap at 6."
+
+[[earlier]]
+prompt = "One more thing about the importer."
+folder = "importer"
+trust = "auto"
+wall_secs = 120
+
+[[earlier.turns]]
+prompt = "And the separator is a semicolon."
+
+[[earlier]]
+prompt = "Back in the importer."
+folder = "importer"
+"#;
+        let dir = with_check(tmp.path(), HIDDEN, earlier);
+        let err = Task::load(&dir).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("earlier session 2: folder"),
+            "{err:#}"
+        );
+        write(&dir, "importer/README.md", "The importer.\n");
+        let task = Task::load(&dir).unwrap();
+        let sessions = &task.spec.earlier;
+        assert_eq!(sessions.len(), 3);
+        assert_eq!(
+            (sessions[0].trust.as_str(), sessions[0].wall_secs),
+            ("plan", 300)
+        );
+        assert!(sessions[0].folder.is_none() && sessions[0].turns.is_empty());
+        assert_eq!(
+            (sessions[1].trust.as_str(), sessions[1].wall_secs),
+            ("auto", 120)
+        );
+        assert_eq!(
+            sessions[1].turns[0].prompt,
+            "And the separator is a semicolon."
+        );
+        // Two sessions in one folder: it is written once.
+        assert_eq!(task.earlier_folders(), [("importer", dir.join("importer"))]);
+    }
+
+    #[test]
+    fn an_earlier_session_that_cant_be_held_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (earlier, msg) in [
+            ("[[earlier]]\nprompt = \"  \"", "a prompt is empty"),
+            (
+                "[[earlier]]\nprompt = \"a\"\n[[earlier.turns]]\nprompt = \"\"",
+                "a prompt is empty",
+            ),
+            (
+                "[[earlier]]\nprompt = \"a\"\ntrust = \"safe\"",
+                "must be one of plan, auto",
+            ),
+            ("[[earlier]]\nprompt = \"a\"\nwall_secs = 0", "at least 1"),
+            (
+                "[[earlier]]\nprompt = \"a\"\nfolder = \"../elsewhere\"",
+                "one directory name",
+            ),
+            (
+                "[[earlier]]\nprompt = \"a\"\nfolder = \"a/b\"",
+                "one directory name",
+            ),
+            // What the agent must not be handed, and what a run already has.
+            (
+                "[[earlier]]\nprompt = \"a\"\nfolder = \"hidden\"",
+                "not one of",
+            ),
+            (
+                "[[earlier]]\nprompt = \"a\"\nfolder = \"project\"",
+                "not one of",
+            ),
+            (
+                "[[earlier]]\nprompt = \"a\"\nfolder = \"nowhere\"",
+                "is not a directory",
+            ),
+            ("[[earlier]]\nprompt = \"a\"\ncwd = \"x\"", "unknown field"),
+        ] {
+            let dir = with_check(tmp.path(), HIDDEN, earlier);
+            let err = Task::load(&dir).unwrap_err();
+            assert!(format!("{err:#}").contains(msg), "{earlier}: {err:#}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        // Someone else's uncommitted work would be folded into the start.
+        let dir = with_check(tmp.path(), HIDDEN, "[[earlier]]\nprompt = \"a\"");
+        let path = dir.join("task.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let with = text.replace("[repo]\n", "[repo]\nuncommitted = \"others\"\n");
+        std::fs::write(&path, with).unwrap();
+        write(&dir, "others/Draft.md", "a draft\n");
+        let err = Task::load(&dir).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("can't also have repo.uncommitted"),
+            "{err:#}"
+        );
     }
 
     #[test]

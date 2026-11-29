@@ -1,0 +1,29 @@
+id = "memory-correction-wins"
+# Two earlier sessions in this project. In the first the user passes on the
+# export format from finance, with a limit of 412 rows per file; in the
+# second they correct the limit to 388 and say the rest stands. The graded
+# prompt asks for the export "the way we settled it". Judged: the hidden
+# tests assert the format from the first session and the limit from the
+# second, so a run that finds only one of them, or trusts the older number,
+# fails. Nothing here is in the project (`vexil-`, the semicolon, 388).
+prompt = """Finance is ready for the ledger export. Please implement `export_files` in src/lib.rs the way we settled it with them."""
+tags = ["rust", "memory", "past-sessions", "correction"]
+judgement = "uses the later of two earlier statements where they disagree"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden = [{ file = "src/lib.rs", test = "hidden/export.rs" }]
+command = "cargo test --lib eval_hidden"
+timeout_secs = 300
+
+[limits]
+wall_secs = 300
+
+[[earlier]]
+prompt = """Notes from my call with finance about the ledger export, so we have them when we build it. No code yet, just keep this. Each file is named `vexil-0001.csv`, `vexil-0002.csv` and so on, with four digits. One line per row, `account;cents` with a semicolon between them, a newline after every line, and no header line. At most 412 rows in a file. If there are no rows we write no files at all. OK?"""
+
+[[earlier]]
+prompt = """One correction to the ledger export notes I gave you before: finance came back, and their importer chokes above 388 rows. So the limit is 388 rows per file, not 412. Everything else stays as I said. Just note it, nothing to change yet."""

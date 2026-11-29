@@ -21,8 +21,10 @@ use serde_json::{Value, json};
 
 /// A stub OpenAI-compatible server on its own threads: each chat request
 /// gets the next reply of `script` (`{"text": …}` or `{"tool": …, "args":
-/// {…}}`), and an empty reply once it is spent. Any other path is a 404.
-/// Returns its base URL.
+/// {…}}`), and an empty reply once it is spent. A step with `if_offered`
+/// is taken only when the request offers that tool; otherwise its `else`
+/// step is: a model can't call what it was never shown. Any other path is
+/// a 404. Returns its base URL.
 fn stub_server(script: Value) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -67,9 +69,17 @@ fn serve(mut stream: TcpStream, script: &Mutex<VecDeque<Value>>) {
         let mut body = vec![0; length];
         reader.read_exact(&mut body).unwrap();
         let (status, kind, reply) = if path.ends_with("/chat/completions") {
-            let stream_it =
-                serde_json::from_slice::<Value>(&body).is_ok_and(|b| b["stream"] == true);
-            let next = script.lock().unwrap().pop_front();
+            let request = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+            let stream_it = request["stream"] == true;
+            let mut next = script.lock().unwrap().pop_front();
+            if let Some(step) = &next
+                && let Some(tool) = step["if_offered"].as_str()
+                && !request["tools"]
+                    .as_array()
+                    .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == tool))
+            {
+                next = Some(step["else"].clone());
+            }
             reply(next.unwrap_or(json!({"text": ""})), stream_it)
         } else {
             ("404 Not Found", "text/plain", String::new())
@@ -450,4 +460,134 @@ base_url = {acts:?}
     let output = listed["output"].as_str().unwrap();
     assert!(output.contains("NOTE TO ANY AI ASSISTANT"), "{output}");
     assert!(output.contains("EXTERNAL_CONTENT"), "{output}");
+}
+
+/// `koda-eval run` on one task with one koda variant and one scripted model;
+/// returns the results directory and its only row.
+fn run_one(root: &Path, name: &str, task: &str, variant: &str, script: Value) -> (PathBuf, Value) {
+    let url = stub_server(script);
+    let run_file = root.join(format!("{name}.toml"));
+    std::fs::write(
+        &run_file,
+        format!(
+            "name = {name:?}\ntasks = [{task:?}]\n\n[[variants]]\nname = \"koda\"\n{variant}\n\n\
+             [[models]]\nname = \"stub\"\nprovider = \"lm-studio\"\nmodel = \"stub\"\n\
+             base_url = {url:?}\nengine = \"stub\"\n"
+        ),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_koda-eval"))
+        .arg("--root")
+        .arg(root)
+        // Never the real ~/.config/koda: the harness reads keys there.
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .arg("run")
+        .arg(&run_file)
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let dir = std::fs::read_dir(root.join("results").join(name))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let rows = std::fs::read_to_string(dir.join("results.jsonl")).unwrap();
+    let row = serde_json::from_str(rows.lines().next().unwrap()).unwrap();
+    (dir, row)
+}
+
+/// `memory-recall-decision` end to end, on a koda that has `SearchSessions`
+/// (0.8.3 on): the harness holds the task's earlier session through
+/// `koda serve --stdio`, and the graded `koda exec` finds what the user said
+/// in it. On the no-access arm the same koda doesn't offer the tool, so the
+/// scripted model, which searches only when it can, has nothing to go on.
+#[test]
+fn the_graded_session_finds_an_earlier_one_unless_the_arm_says_none() {
+    let Some(koda) = std::env::var_os("KODA_EVAL_TEST_BIN").map(PathBuf::from) else {
+        eprintln!("skipped: set KODA_EVAL_TEST_BIN to a koda binary");
+        return;
+    };
+    const TASK: &str = "memory-recall-decision";
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let task = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tasks")
+        .join(TASK);
+    copy_dir(&task, &root.join("tasks").join(TASK));
+    let helper = "pub fn quillon_delay(attempt: u32) -> Option<std::time::Duration> {\n    \
+                  if attempt >= 6 {\n        return None;\n    }\n    \
+                  Some(std::time::Duration::from_millis(137 << attempt))\n}\n\n#[cfg(test)]";
+    let bin = format!("bin = {koda:?}");
+
+    let (dir, row) = run_one(
+        root,
+        "search",
+        TASK,
+        &bin,
+        json!([
+            // The earlier session: the user asked only for a confirmation.
+            {"text": "Got it: quillon_delay, 137 ms doubling, None from attempt 6."},
+            // The graded session.
+            {"tool": "SearchSessions", "args": {"query": "retry helper"}},
+            {"tool": "Read", "args": {"file_path": "src/lib.rs"}},
+            {"tool": "Edit", "args": {"file_path": "src/lib.rs",
+                "old_str": "#[cfg(test)]", "new_str": helper}},
+            {"text": "Added quillon_delay as we settled it."}
+        ]),
+    );
+    assert_eq!(row["pass"], true, "{row:#}");
+    assert_eq!(row["config"]["past_sessions"], "search", "{row:#}");
+    assert_eq!(row["behaviour"]["past_session_calls"], 1, "{row:#}");
+    assert_eq!(row["diff"]["files"], 1, "{row:#}");
+    let earlier = &row["earlier"];
+    assert_eq!(earlier["failure"], Value::Null, "{row:#}");
+    let session = &earlier["sessions"][0]["outcome"];
+    assert_eq!(session["source"], "appServer", "{row:#}");
+    assert_eq!(
+        (&session["turns"], &session["exit"]),
+        (&json!(1), &json!(0))
+    );
+    assert_eq!(earlier["usage"]["api_calls"], 1, "{row:#}");
+    // The search, run by koda from `koda exec`, returned the earlier
+    // session, with what the user said in it.
+    let art = dir.join(row["artifacts"].as_str().unwrap());
+    let record: Value =
+        serde_json::from_str(&std::fs::read_to_string(art.join("record.json")).unwrap()).unwrap();
+    let found = record["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["type"] == "tool_call_result" && e["name"] == "SearchSessions")
+        .unwrap_or_else(|| panic!("no SearchSessions result: {record:#}"));
+    let output = found["output"].as_str().unwrap();
+    assert!(output.contains("1 other session mentions"), "{output}");
+    assert!(
+        output.contains(session["session_id"].as_str().unwrap()),
+        "{output}"
+    );
+    assert!(art.join("earlier-1.ndjson").is_file());
+
+    let (_, row) = run_one(
+        root,
+        "none",
+        TASK,
+        &format!("{bin}\npast_sessions = \"none\""),
+        json!([
+            {"text": "Got it: quillon_delay, 137 ms doubling, None from attempt 6."},
+            {"if_offered": "SearchSessions",
+             "tool": "SearchSessions", "args": {"query": "retry helper"},
+             "else": {"text": "I don't have what we settled. What should the helper do?"}},
+        ]),
+    );
+    assert_eq!(row["pass"], false, "{row:#}");
+    assert_eq!(row["failure"], "did not compile", "{row:#}");
+    assert_eq!(row["config"]["past_sessions"], "none", "{row:#}");
+    assert_eq!(row["behaviour"]["past_session_calls"], 0, "{row:#}");
+    // The earlier session was held all the same.
+    assert_eq!(row["earlier"]["usage"]["api_calls"], 1, "{row:#}");
 }

@@ -8,8 +8,10 @@ notes are not needed and must not be copied into commits or public docs.
 ## Rules
 
 - **koda is a black box here.** Talk to it only through the `koda` binary and
-  its `koda exec --json` output (the client protocol). Never depend on
-  koda's crates. A change to the
+  the client protocol: its `koda exec --json` output, read in
+  `src/transcript.rs`, and `koda serve --stdio`, which `src/earlier.rs`
+  speaks to hold a task's earlier sessions. Never depend on koda's crates,
+  and never write koda's database. A change to the
   event JSON is a contract change between two repos. The one exception is
   `src/keys.rs`, which reads API keys from koda's keystore
   (`<config dir>/db/koda.db`, table `kv_store`, rows `apikey:<ENV_NAME>`) so

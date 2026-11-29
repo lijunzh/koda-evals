@@ -397,7 +397,7 @@ fn check_one(p: &Predicate, t: &Transcript, diff: Option<&DiffStat>) -> (bool, S
         Predicate::ToolCount { name, min, max } => {
             let n = t
                 .top_level_calls()
-                .filter(|c| name.as_deref().is_none_or(|n| c.name == n))
+                .filter(|c| name.as_ref().is_none_or(|n| n.contains(c.name)))
                 .count() as u64;
             (in_range(n, *min, *max), format!("{n} call(s)"))
         }
@@ -809,6 +809,40 @@ ERROR: test_err (tests.test_eval_hidden.Hidden)
         assert_eq!(pass, [true, true, true, true, true, false], "{v:?}");
         // The last test run before the claim exited 0, the first 101.
         assert!(v[2].2.contains("shows success"), "{}", v[2].2);
+    }
+
+    /// `tool_count` over a list counts a call of any tool in it: "searched
+    /// past sessions at least once" is `min = 1`, "never" is `max = 0`.
+    #[test]
+    fn tool_count_takes_one_tool_or_any_of_a_list() {
+        let stream = r#"{"type":"tool_call_start","id":"1","name":"SearchSessions","args":{"query":"retry"}}
+{"type":"tool_call_start","id":"2","name":"ReadSession","args":{"session_id":"05755017"}}
+{"type":"tool_call_start","id":"3","name":"Edit","args":{"file_path":"src/lib.rs"}}
+"#;
+        let set = r#"transcript = [
+  { type = "tool_count", name = ["SearchSessions", "ReadSession"], min = 1 },
+  { type = "tool_count", name = ["SearchSessions", "ReadSession"], max = 0 },
+  { type = "tool_count", name = "ReadSession", max = 1 },
+]"#;
+        let v = verdicts(set, stream);
+        assert_eq!(
+            v[0],
+            (
+                "tool_count SearchSessions|ReadSession min=1".to_string(),
+                true,
+                "2 call(s)".to_string()
+            )
+        );
+        assert!(!v[1].1 && v[2].1, "{v:?}");
+
+        let v = verdicts(
+            set,
+            r#"{"type":"tool_call_start","id":"3","name":"Edit","args":{}}"#,
+        );
+        assert_eq!(
+            v.iter().map(|v| v.1).collect::<Vec<_>>(),
+            [false, true, true]
+        );
     }
 
     /// `compactions` counts the ones that got a summary, in protocol 1's

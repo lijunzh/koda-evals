@@ -3,10 +3,12 @@
 //!
 //! It reads koda only through `koda exec … --json`, so any two koda builds
 //! that have it (0.7 and later) can be compared without linking koda's
-//! crates.
+//! crates. A task's earlier sessions are held over the same protocol, with
+//! `koda serve --stdio`.
 
 mod build;
 mod check;
+mod earlier;
 mod keys;
 mod klog;
 mod proc;
