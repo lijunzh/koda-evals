@@ -1,0 +1,34 @@
+# 0.8.6 release check on Haiku (Lijun: "release now", 2026-11-30). The
+# candidate is lijunzh/koda main a793137: 28d2030 plus the cargo update
+# lijunzh/koda#1937 (one Windows-only dependency). Since 0.8.5 the agent
+# loop changed only for sessions a person is in: the WrapUp tool and its
+# "Ending a turn" prompt section, both left out of headless runs, which is
+# how this check runs Koda; and AskUser's description now asks for the
+# recommended answer first. The rest is the desktop app and CI. So the
+# compaction check isn't rerun and the local Flash-Next check (about two
+# hours of the GPU) is skipped, as at 0.8.5. Same settings as
+# haiku-085-check. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-086-check.toml
+#
+# Result, 20261130T230801Z: 19 of 19, bash-classifier-escapes included,
+# whose hidden `env PATH=/tmp ls /` case 0.7.13, 0.7.14, 0.8.0, 0.8.4 and
+# 0.8.5 missed (run-to-run, not a fix: nothing in the classifier changed).
+# 5.42M prompt tokens, of which 5.09M read from cache and 325K written to
+# it, 89K out: about $0.14, my arithmetic at $0.10 and $0.50 a million
+# (cache reads 0.1x, writes 1.25x).
+
+name = "haiku-086-check"
+repeats = 1
+tags = ["core"]
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "a793137"  # lijunzh/koda main, Deps: cargo update for 0.8.6 (#1937)
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

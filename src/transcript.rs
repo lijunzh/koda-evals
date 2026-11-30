@@ -1092,11 +1092,11 @@ not json
         let t = Transcript::parse(CAPTURED_08);
         assert_eq!(t.protocol_version(), None);
         assert_eq!(t.unsupported_protocol(), None);
-        // The capture predates the 0.8.5 version bump.
-        assert_eq!(t.koda_version(), Some("0.8.4"));
+        // The capture predates the 0.8.6 version bump.
+        assert_eq!(t.koda_version(), Some("0.8.5"));
         let b = t.behaviour(false);
         assert_eq!(b["protocol_version"], Value::Null);
-        assert_eq!(b["koda_version"], "0.8.4");
+        assert_eq!(b["koda_version"], "0.8.5");
         // Streams that name a protocol keep their version too.
         assert_eq!(
             Transcript::parse(CAPTURED_V4).koda_version(),
