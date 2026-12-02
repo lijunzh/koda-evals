@@ -1,0 +1,31 @@
+# 0.8.7 release check on Haiku (Lijun: "Release now", then "Yes, run it",
+# 2026-12-02). The candidate is lijunzh/koda main 29eea0b: the cargo update
+# lijunzh/koda#1947 (18 crates, among them rmcp 3.12.1, http 1.6, rustls
+# 0.23.47). Since 0.8.6 the agent loop changed only in WebFetch's page
+# reader, which no longer thinks on local servers (#1941), a local-model
+# path this check doesn't take. The rest is the desktop app (Keep and Import
+# cookies, / and $ in the prompt box, the Activity panel) and dependencies.
+# So the compaction check isn't rerun and the local Flash-Next check is
+# skipped, as at 0.8.6. Same settings as haiku-086-check. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-087-check.toml
+#
+# Result, 20261202T234857Z: 19 of 19, bash-classifier-escapes included.
+# 5.20M prompt tokens, of which 4.87M read from cache and 332K written to
+# it, 100K out: about $0.14, my arithmetic at $0.10 and $0.50 a million
+# (cache reads 0.1x, writes 1.25x).
+
+name = "haiku-087-check"
+repeats = 1
+tags = ["core"]
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "29eea0b"  # lijunzh/koda main, Deps: cargo update for 0.8.7 (#1947)
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
