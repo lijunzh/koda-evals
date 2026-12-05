@@ -65,6 +65,12 @@ pub fn ensure(koda_repo: &Path, git_ref: &str) -> Result<Built> {
         .env("CARGO_TARGET_DIR", &target)
         // The harness's own lint settings must not leak into koda's build.
         .env_remove("RUSTFLAGS")
+        // Nor its toolchain: `cargo run` exports RUSTUP_TOOLCHAIN, which
+        // beats the checkout's own `rust-toolchain.toml`, so a koda that
+        // pinned a newer Rust than the harness failed to build (koda
+        // 0.8.9's main on 1.100.1 under the harness's 1.99.1, 2026-12-05).
+        // Each commit builds with its own pin, or rustup's default.
+        .env_remove("RUSTUP_TOOLCHAIN")
         .status()
         .context("run cargo build")?;
     if !status.success() {
