@@ -1,0 +1,26 @@
+# 0.8.8 release check on the local model (Lijun: "Yes and start local test
+# using lm studio", 2026-12-04): the 19 `core` tasks once on the release
+# candidate, lijunzh/koda main 783e532, on LM Studio, where Lijun runs
+# Flash-Next day to day (qwen3.8-flash-next, loaded at 262144 tokens,
+# parallel 4), rather than llama-server as in flashnext-083-apart. The
+# first local check since 0.8.3, and the first with sub-agents on the main
+# loop and the new compaction request. The bar is that baseline's, 17 of 19,
+# though the engine differs. Local, no API cost; LM Studio left loaded.
+#   ./target/release/koda-eval --keystore /nonexistent-keystore run runs/flashnext-088-check.toml
+
+name = "flashnext-088-check"
+repeats = 1
+tags = ["core"]
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "783e532"  # lijunzh/koda main, the 0.8.8 candidate (#2006)
+
+[[models]]
+name = "flashnext"
+provider = "lm-studio"
+base_url = "http://localhost:1234/v1"
+model = "qwen3.8-flash-next"
+env = { KODA_MAX_CONTEXT_TOKENS = "262144", KODA_REASONING_EFFORT = "xhigh" }

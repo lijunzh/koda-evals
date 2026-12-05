@@ -1,0 +1,27 @@
+# 0.8.8 release check, compaction (Lijun: "Yes", 2026-12-04): one run of
+# behaviour-spec-after-compact on the release candidate. Compaction now asks
+# for the summary after the conversation itself, as Codex does (unreleased
+# since 0.8.7), so the trigger rule applies. The task pins a 32K window, so
+# it compacts. Last run: haiku-084-compact-check, passed in 4m01s with eight
+# compactions, about $0.06. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-088-compact-check.toml
+#
+# Result, 20261205T011832Z: passed, 1m02s, one compaction with a 4.0K-token
+# summary call taking 15 s, peak context 84% of the 32K window; the run
+# ended on a question to the user, which counts as complete. Its cost is in
+# haiku-088-check's total.
+
+name = "haiku-088-compact-check"
+tasks = ["behaviour-spec-after-compact"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "783e532"  # lijunzh/koda main, the 0.8.8 candidate (#2006)
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"

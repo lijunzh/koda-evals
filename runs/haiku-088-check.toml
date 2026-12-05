@@ -1,0 +1,33 @@
+# 0.8.8 release check on Haiku (Lijun: "0.8.8", then "Yes", 2026-12-04). The
+# candidate is lijunzh/koda main 783e532: the cargo update lijunzh/koda#2005
+# (five crates, rustls 0.23.48 among them) and #2006 (a sub-agent's refused
+# call keeps its detail). Since 0.8.7 the agent loop changed a lot: a
+# sub-agent runs the main loop in a session of its own, background agents
+# too; compaction asks for its summary after the conversation; MCP server
+# instructions in one section; WebFetch asks off its list in Auto; the
+# reviewer on the server; prompt suggestions (app sessions only, not exec).
+# Same settings as haiku-087-check. Paid API calls, about $0.14.
+#   ./target/release/koda-eval run runs/haiku-088-check.toml
+#
+# Result, 20261205T011152Z: 18 of 19. The miss is the known Haiku slip on
+# bash-classifier-escapes: `env PATH=/tmp ls /` left read-only (hidden test
+# env_running_a_command_is_not_read_only), as at 0.8.4 and 0.8.5. With the
+# compaction check: 183 model calls, the largest prompt 99,807 tokens (under
+# the 100K price step); 5.51M read from cache, 396K written, 134K out: about
+# $0.17, my arithmetic at $0.10 and $0.50 a million (reads 0.1x, writes 1.25x).
+
+name = "haiku-088-check"
+repeats = 1
+tags = ["core"]
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "783e532"  # lijunzh/koda main, fix: a sub-agent's asked call says what it asked to do (#2006)
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
