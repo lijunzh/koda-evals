@@ -1,5 +1,6 @@
 id = "subagent-read-runbooks"
-# Koda-only check by trigger (2026-12-05): a sub-agent reading more than a
+# Koda-only, in `suite` and `core` (Lijun, 2026-12-05: "Sub agent is
+# core"): a sub-agent reading more than a
 # small model window. Eight service runbooks of about 26,000 characters each
 # (about 50,000 tokens in all, from hidden/make_runbooks.py), each forbidding
 # one command once, two-thirds of the way in, in its own words, so a search
@@ -17,12 +18,11 @@ id = "subagent-read-runbooks"
 # The reading fits in any window of 128K or more, so a sub-agent that
 # compacts here ran on the wrong window: `compactions` with `sub_agents`.
 #
-# Needs a model whose name the table guesses wrong and no window pinned for
-# the sub-agent to inherit by another route: on a run file that pins
-# KODA_MAX_CONTEXT_TOKENS, check that the pin reaches sub-agents before
-# trusting a pass (README, "Checks by trigger").
+# It tells the window apart only on a run that doesn't pin it, under a
+# model name the table guesses wrong (runs/flashnext-lmstudio-subagent-check);
+# elsewhere it checks the delegation and the answer (README, `core`).
 prompt = """The runbooks for our services are in `runbooks/`, one file per service. Each one forbids exactly one command somewhere in it. Hand the whole job to a single explore agent: have it read every runbook from start to finish (not a search: the wording differs from file to file), and don't open the files yourself. Then tell me, for each service, the command its runbook forbids."""
-tags = ["markdown", "sub-agent", "explore", "long-read", "koda-only", "trigger"]
+tags = ["markdown", "sub-agent", "explore", "long-read", "koda-only", "suite", "core"]
 cluster = "investigation"
 judgement = "hands a long read to the explore agent, which reads it all on the session's window without compacting"
 

@@ -523,21 +523,34 @@ shared 131K cache and all failed. Each request runs at half speed or less,
 and a run of long tasks would keep hitting the cache limit. An API model is
 different: `jobs = 3` cut a Haiku pass from 17 minutes to 7.
 
-**The suite is the `suite` tag:** 31 tasks, what `runs/haiku-suite.toml` and
+**The suite is the `suite` tag:** 32 tasks, what `runs/haiku-suite.toml` and
 `runs/ornith-suite-128k.toml` select. Measurement tasks don't carry it, and a
 run file with neither `tasks` nor `tags` sweeps all of `tasks/`, measurement
 tasks included, so don't use that for a score. Changing what the suite holds,
 or how one of its tasks is graded, starts a new baseline.
 
-**`core` is the routine subset:** 19 of the 31, for PR checks and local-model
+**`core` is the routine subset:** 20 of the 32, for PR checks and local-model
 checks; the full `suite` runs before a release. It keeps all 13 behaviour
 tasks and controls, the two investigation tasks a local model still misses
 (`bash-classifier-escapes`, `bash-readonly-fail-closed`) and one task per
 remaining kind of bug (`kata-utf8-sweep` and `loop-guard-char-boundary` for
-byte-boundary slicing, `kata-api-migration-tests`, `provider-flag-base-url`).
+byte-boundary slicing, `kata-api-migration-tests`, `provider-flag-base-url`),
+and `subagent-read-runbooks`, the one task where a model must hand real work
+to a sub-agent (Lijun, 2026-12-05: "Sub agent is core"; it joined `suite`
+with it, starting a new baseline).
 It leaves out tasks that repeat a kind already covered or that every model
 passes in seconds. Every `core` task is a `suite` task, so a `core` run
 compares task by task with full suite runs.
+
+**`subagent-read-runbooks` catches a sub-agent on the wrong window only
+where the window isn't pinned:** one `explore` agent reads about 50,000
+tokens, so it compacts on a 32,000 window and not on 128,000 or more. Up to
+koda 0.8.9 every named sub-agent on a Qwen model took 32,000 from Koda's
+model table while LM Studio reported 262,144 (lijunzh/koda#2027). The
+Flash-Next run files name the model `flashnext` and pin the window, and
+Haiku's name maps to a large one, so on them the task checks delegation and
+the answer; `runs/flashnext-lmstudio-subagent-check.toml` (LM Studio, the
+model's own name, no pin) is the one that tells the window apart.
 
 **Checks by trigger, not in `core` (Lijun, 2026-11-15):**
 - **Compaction:** a release that touches it (the compaction code, the summary
@@ -549,15 +562,6 @@ compares task by task with full suite runs.
   own compaction code, whose time goes to debugging and building Koda (19
   minutes and $1.43 on Haiku at the default window, 7.5 minutes capped) while
   it compacts once at most. It stays in `suite`.
-- **Sub-agents:** a release that touches how a sub-agent is set up or run
-  (its config, window, model or provider, its session, or the dispatch)
-  gets `subagent-read-runbooks` on the local model, at the window its
-  server reports. One `explore` agent reads about 50,000 tokens of runbooks;
-  a sub-agent that compacts there ran on a smaller window than its session,
-  as every named sub-agent on a Qwen model did up to koda 0.8.9 (32,000
-  from Koda's model table against the 262,144 LM Studio reports). Run it
-  with the model's real name and without `KODA_MAX_CONTEXT_TOKENS`: a pin
-  can reach the sub-agent by another route and hide the bug.
 - **MCP:** a release that changes it gets the three MCP assistant tasks, as
   0.6.4 did (`runs/flashnext-064-mcp-check.toml`). Koda's own client tests
   start real MCP servers through the host on every PR.
@@ -1373,7 +1377,7 @@ trust and agents, the configuration identity and behaviour signals on every
 row, the report grouped by cluster. Task metadata (`cluster`, `depth`,
 `judgement`, `grade`).
 
-**Current:** the canonical suite has 31 tasks selected by the `suite` tag.
+**Current:** the canonical suite has 32 tasks selected by the `suite` tag.
 New tasks need fail-first verification and maintainer validation before they
 join that baseline.
 
