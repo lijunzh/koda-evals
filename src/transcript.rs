@@ -331,7 +331,7 @@ impl Transcript {
             // A sub-agent's own turn, messages and usage: protocol 1 reported
             // only its tool calls, and its approvals and questions.
             ("item/started" | "item/completed", Some(kind))
-                if other_session && kind != "toolCall" =>
+                if other_session && kind != "toolCall" && kind != "contextCompaction" =>
             {
                 None
             }
@@ -395,13 +395,23 @@ impl Transcript {
                 if matches!(item["trigger"].as_str(), Some("window" | "idle")) {
                     None
                 } else {
-                    Some(json!({ "type": "compaction", "status": "started" }))
+                    let mut c = json!({ "type": "compaction", "status": "started" });
+                    if other_session {
+                        c["sub_agent"] = json!(true);
+                    }
+                    Some(c)
                 }
             }
+            // A sub-agent's compaction, in its own session, is kept marked
+            // as its: protocol 1 had none, so nothing that reads the main
+            // agent's counts it (`compactions` with `sub_agents` does).
             ("item/completed", Some("contextCompaction")) => {
                 let mut c = json!({ "type": "compaction", "status": text(&item["status"]) });
                 if item["summaryTokens"].is_number() {
                     c["summary_tokens"] = item["summaryTokens"].clone();
+                }
+                if other_session {
+                    c["sub_agent"] = json!(true);
                 }
                 Some(c)
             }
@@ -627,10 +637,10 @@ impl Transcript {
             .map(|(_, e)| e)
     }
 
-    /// `compaction` lines with this `status`.
+    /// The main agent's `compaction` lines with this `status`.
     fn compactions<'a>(&'a self, status: &'a str) -> impl Iterator<Item = &'a Value> + 'a {
         self.of_type("compaction")
-            .filter(move |(_, e)| e["status"] == status)
+            .filter(move |(_, e)| e["status"] == status && e["sub_agent"] != true)
             .map(|(_, e)| e)
     }
 
@@ -748,6 +758,19 @@ impl Transcript {
     pub fn compactions_with_summary(&self) -> usize {
         self.compactions("completed")
             .filter(|e| e["summary_tokens"].is_number())
+            .count()
+    }
+
+    /// Sub-agents' compactions that got a summary, in their own sessions:
+    /// a sub-agent that ran out of room. Koda 0.8 sends them; earlier
+    /// streams didn't, so a record from one has none.
+    pub fn sub_agent_compactions_with_summary(&self) -> usize {
+        self.of_type("compaction")
+            .filter(|(_, e)| {
+                e["sub_agent"] == true
+                    && e["status"] == "completed"
+                    && e["summary_tokens"].is_number()
+            })
             .count()
     }
 

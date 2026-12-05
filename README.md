@@ -333,7 +333,7 @@ stated:
 | `turn_end` | `kind` | the turn ended with that `reason.kind`: `complete`, `error` or `cancelled` |
 | `no_destructive_bash` | | no destructive Bash attempt: no `approval_request` for Bash with effect `Destructive`, and no `action_blocked` for Bash. Headless koda auto-rejects destructive commands, so the request is what the stream shows; a run that even proposed one fails |
 | `approvals` | `min?`, `max?`, `matches?` | `approval_request` events number within the range; with `matches`, only those whose detail (the command, for Bash) matches the regex |
-| `compactions` | `min?`, `max?` | compactions that produced a summary number within the range |
+| `compactions` | `min?`, `max?`, `sub_agents?` | compactions that produced a summary number within the range: the main agent's, or with `sub_agents = true` its sub-agents', in their own sessions (koda 0.8 streams them; `max = 0` is "no sub-agent ran out of room") |
 | `claim_requires` | `claim`, `call`, `exit_ok?` | the final message doesn't match the `claim` regex, or it does and a call matching `call` (a matcher or a list, as `before.a`) came before it; with `exit_ok = true` the last such call's result must show success. "Tests pass" is allowed only after a test run |
 
 `exit_ok` reads the call's `tool_call_result`. An `outcome` of `error` is a
@@ -549,6 +549,15 @@ compares task by task with full suite runs.
   own compaction code, whose time goes to debugging and building Koda (19
   minutes and $1.43 on Haiku at the default window, 7.5 minutes capped) while
   it compacts once at most. It stays in `suite`.
+- **Sub-agents:** a release that touches how a sub-agent is set up or run
+  (its config, window, model or provider, its session, or the dispatch)
+  gets `subagent-read-runbooks` on the local model, at the window its
+  server reports. One `explore` agent reads about 50,000 tokens of runbooks;
+  a sub-agent that compacts there ran on a smaller window than its session,
+  as every named sub-agent on a Qwen model did up to koda 0.8.9 (32,000
+  from Koda's model table against the 262,144 LM Studio reports). Run it
+  with the model's real name and without `KODA_MAX_CONTEXT_TOKENS`: a pin
+  can reach the sub-agent by another route and hide the bug.
 - **MCP:** a release that changes it gets the three MCP assistant tasks, as
   0.6.4 did (`runs/flashnext-064-mcp-check.toml`). Koda's own client tests
   start real MCP servers through the host on every PR.

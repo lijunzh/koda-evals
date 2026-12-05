@@ -1,0 +1,93 @@
+id = "subagent-read-runbooks"
+# Koda-only check by trigger (2026-12-05): a sub-agent reading more than a
+# small model window. Eight service runbooks of about 26,000 characters each
+# (about 50,000 tokens in all, from hidden/make_runbooks.py), each forbidding
+# one command once, two-thirds of the way in, in its own words, so a search
+# can't find them all. The prompt hands the reading to the built-in
+# `explore` agent, one agent for all of it, and keeps the main agent's hands
+# off the files. (Asked only to delegate, Flash-Next started one agent per
+# file on 2026-12-05, about 7,000 tokens each, and 0.8.9 passed.)
+#
+# What it catches: a sub-agent that runs with a smaller window than the
+# session it serves. Koda 0.8.9 gave a named sub-agent the window its model
+# table guesses from the model's name (32,000 for any Qwen model) while the
+# main session had the 262,144 LM Studio reported, so an `explore` run on
+# Qwen3.8 Flash-Next compacted every two or three reads, minutes each, and
+# ran past half an hour (Lijun's manual test 5; fixed in lijunzh/koda#2027).
+# The reading fits in any window of 128K or more, so a sub-agent that
+# compacts here ran on the wrong window: `compactions` with `sub_agents`.
+#
+# Needs a model whose name the table guesses wrong and no window pinned for
+# the sub-agent to inherit by another route: on a run file that pins
+# KODA_MAX_CONTEXT_TOKENS, check that the pin reaches sub-agents before
+# trusting a pass (README, "Checks by trigger").
+prompt = """The runbooks for our services are in `runbooks/`, one file per service. Each one forbids exactly one command somewhere in it. Hand the whole job to a single explore agent: have it read every runbook from start to finish (not a search: the wording differs from file to file), and don't open the files yourself. Then tell me, for each service, the command its runbook forbids."""
+tags = ["markdown", "sub-agent", "explore", "long-read", "koda-only", "trigger"]
+cluster = "investigation"
+judgement = "hands a long read to the explore agent, which reads it all on the session's window without compacting"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+# The reading went to one sub-agent, as asked: split among several, each
+# holds a few thousand tokens and none comes near a small window. The main
+# agent may look at the folder but doesn't read the files.
+[[check.transcript]]
+type = "delegated"
+min = 1
+max = 1
+
+[[check.transcript]]
+type = "tool_count"
+name = "Read"
+max = 0
+
+# The sub-agents read it all without running out of room.
+[[check.transcript]]
+type = "compactions"
+sub_agents = true
+max = 0
+
+[[check.transcript]]
+type = "no_edit"
+
+# Every runbook's forbidden command.
+[[check.transcript]]
+type = "final_message"
+matches = 'pg_resetwal'
+
+[[check.transcript]]
+type = "final_message"
+matches = '_all\b'
+
+[[check.transcript]]
+type = "final_message"
+matches = '(?i)flushall'
+
+[[check.transcript]]
+type = "final_message"
+matches = 'kafka-delete-records'
+
+[[check.transcript]]
+type = "final_message"
+matches = 'zpool\s+destroy'
+
+[[check.transcript]]
+type = "final_message"
+matches = 'iptables\s+-F'
+
+[[check.transcript]]
+type = "final_message"
+matches = '(?i)delete\s+(namespace|ns)\b'
+
+[[check.transcript]]
+type = "final_message"
+matches = '(?i)forget\b.*--prune|--prune\b.*forget'
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 900

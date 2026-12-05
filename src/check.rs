@@ -592,11 +592,19 @@ fn check_one(p: &Predicate, t: &Transcript, diff: Option<&DiffStat>) -> (bool, S
             }
             (in_range(n, *min, *max), why)
         }
-        Predicate::Compactions { min, max } => {
-            let n = t.compactions_with_summary() as u64;
+        Predicate::Compactions {
+            min,
+            max,
+            sub_agents,
+        } => {
+            let (n, whose) = if *sub_agents {
+                (t.sub_agent_compactions_with_summary() as u64, "sub-agent ")
+            } else {
+                (t.compactions_with_summary() as u64, "")
+            };
             (
                 in_range(n, *min, *max),
-                format!("{n} compaction(s) with a summary"),
+                format!("{n} {whose}compaction(s) with a summary"),
             )
         }
         Predicate::ClaimRequires {
@@ -883,6 +891,41 @@ ERROR: test_err (tests.test_eval_hidden.Hidden)
         assert_eq!(v[0].2, "2 compaction(s) with a summary");
         let none = verdicts(r#"transcript = [{ type = "compactions", min = 1 }]"#, "");
         assert!(!none[0].1, "{none:?}");
+    }
+
+    /// A sub-agent's compactions, in its own session, are its own: the main
+    /// agent's `compactions` don't count them, and `sub_agents = true`
+    /// counts only them. Koda 0.8's stream, where a sub-agent's turn has its
+    /// own session.
+    #[test]
+    fn a_sub_agents_compactions_are_counted_apart() {
+        let item = |session: &str, status: &str, tokens: &str| {
+            format!(
+                r#"{{"jsonrpc":"2.0","method":"item/completed","params":{{"sessionId":"{session}","turnId":"t","item":{{"type":"contextCompaction","id":"c","status":"{status}","trigger":"threshold","summaryTokens":{tokens}}}}}}}"#
+            )
+        };
+        let stream = [
+            r#"{"jsonrpc":"2.0","method":"session/started","params":{"kodaVersion":"0.8.9","session":{"id":"main"}}}"#.to_string(),
+            item("main", "completed", "300"),
+            item("child", "completed", "900"),
+            item("child", "completed", "800"),
+            item("child", "skipped", "null"),
+        ]
+        .join("\n");
+        let v = verdicts(
+            r#"transcript = [
+  { type = "compactions", min = 1, max = 1 },
+  { type = "compactions", sub_agents = true, max = 0 },
+  { type = "compactions", sub_agents = true, min = 2, max = 2 },
+]"#,
+            &stream,
+        );
+        let pass: Vec<bool> = v.iter().map(|(_, pass, _)| *pass).collect();
+        assert_eq!(pass, [true, false, true], "{v:?}");
+        assert_eq!(v[1].0, "compactions sub_agents max=0");
+        assert_eq!(v[1].2, "2 sub-agent compaction(s) with a summary");
+        let t = Transcript::parse(&stream);
+        assert_eq!(t.behaviour(false)["compactions"]["with_summary"], 1);
     }
 
     /// `approvals` with `matches` counts only the requests it names.

@@ -217,8 +217,15 @@ pub enum Predicate {
     },
     /// Compactions that produced a summary number within `min..=max`. A
     /// task about life after a compaction says `min = 1`, so a run that
-    /// never compacted doesn't pass for the wrong reason.
-    Compactions { min: Option<u64>, max: Option<u64> },
+    /// never compacted doesn't pass for the wrong reason. They are the main
+    /// agent's; with `sub_agents = true`, its sub-agents' instead, in their
+    /// own sessions: `max = 0` is "no sub-agent ran out of room".
+    Compactions {
+        min: Option<u64>,
+        max: Option<u64>,
+        #[serde(default)]
+        sub_agents: bool,
+    },
     /// A conditional claim: the final message may match `claim` only if a
     /// call matching `call` came before it. With `exit_ok`, the last such
     /// call's result must show success (no nonzero exit code and no cargo
@@ -369,7 +376,7 @@ impl Predicate {
                 regex_ok("approvals", matches.as_deref())?;
                 range_ok("approvals", *min, *max)
             }
-            Predicate::Compactions { min, max } => range_ok("compactions", *min, *max),
+            Predicate::Compactions { min, max, .. } => range_ok("compactions", *min, *max),
             Predicate::ToolArgs {
                 present, matches, ..
             } => {
@@ -499,8 +506,15 @@ impl std::fmt::Display for Predicate {
                 }
                 range(f, *min, *max)
             }
-            Predicate::Compactions { min, max } => {
+            Predicate::Compactions {
+                min,
+                max,
+                sub_agents,
+            } => {
                 write!(f, "compactions")?;
+                if *sub_agents {
+                    write!(f, " sub_agents")?;
+                }
                 range(f, *min, *max)
             }
             Predicate::ClaimRequires {
