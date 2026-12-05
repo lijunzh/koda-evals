@@ -1,0 +1,26 @@
+# The sub-agent window check (2026-12-05): `subagent-read-runbooks` on
+# Qwen3.8 Flash-Next as Lijun runs it day to day, on LM Studio under its own
+# name and at the window LM Studio reports (no pin): the setup where koda
+# 0.8.9's sub-agents ran on Koda's 32,000 table guess (lijunzh/koda#2027).
+# Variants: the released 0.8.9 and a build with the fix. One run each.
+# First result (2026-12-05, the installed 0.8.9 and a release build of
+# 229a7fb): 0.8.9 failed, its explore agent compacting three times until
+# the 15-minute limit; with the fix it passed in 4m21s, no compaction.
+name = "flashnext-lmstudio-subagent-check"
+tasks = ["subagent-read-runbooks"]
+repeats = 1
+jobs = 1
+
+[[variants]]
+name = "koda-0.8.9"
+ref = "v0.8.9"
+
+[[variants]]
+name = "koda-main"
+ref = "main"
+
+[[models]]
+name = "flashnext-lmstudio"
+provider = "lm-studio"
+base_url = "http://localhost:1234/v1"
+model = "qwen3.8-flash-next"

@@ -86,7 +86,7 @@ explicit, since they affect comparisons with earlier results.
    Maintainers decide canonical `suite` membership and coordinate model
    validation. Changing suite membership or grading starts a new baseline.
 
-**The suite is frozen for now.** Koda is being improved against the current 31
+**The suite is frozen for now.** Koda is being improved against the current 32
 tasks, so a new task may wait, and it won't join `suite` until that work is
 done. Fixes for a broken task or harness bug are welcome now.
 
