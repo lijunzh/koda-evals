@@ -151,6 +151,11 @@ pub struct Transcript {
     /// Protocol 2 tool calls with an approval request, until they complete.
     #[serde(skip)]
     asked: std::collections::HashSet<String>,
+    /// The session the stream starts in. From koda 0.8.8 a sub-agent's run is
+    /// a turn of its own session, so its messages name another session
+    /// rather than carrying `parentItemId`.
+    #[serde(skip)]
+    main_session: Option<String>,
 }
 
 /// Protocol 1's name for a protocol 2 tool effect.
@@ -316,7 +321,24 @@ impl Transcript {
             return;
         }
         let item = &p["item"];
+        let session = p["sessionId"].as_str().or(p["session"]["id"].as_str());
+        if self.main_session.is_none() {
+            self.main_session = session.map(String::from);
+        }
+        let other_session = session.is_some_and(|s| Some(s) != self.main_session.as_deref());
+        let sub_agent = p["parentItemId"].is_string() || other_session;
         let event = match (method, item["type"].as_str()) {
+            // A sub-agent's own turn, messages and usage: protocol 1 reported
+            // only its tool calls, and its approvals and questions.
+            ("item/started" | "item/completed", Some(kind))
+                if other_session && kind != "toolCall" =>
+            {
+                None
+            }
+            (
+                "turn/started" | "turn/completed" | "turn/loopGuard" | "session/tokenUsage/updated",
+                _,
+            ) if other_session => None,
             ("session/started", _) => {
                 if self.koda_version.is_none() {
                     self.koda_version = p["kodaVersion"].as_str().map(String::from);
@@ -341,14 +363,14 @@ impl Transcript {
                 "id": text(&item["id"]),
                 "name": text(&item["tool"]),
                 "args": item["arguments"],
-                "sub_agent": p["parentItemId"].is_string(),
+                "sub_agent": sub_agent,
             })),
             ("item/completed", Some("toolCall")) => {
                 let id = text(&item["id"]);
                 let asked = self.asked.remove(&id);
                 match item["status"].as_str() {
                     // Protocol 1 reported a sub-agent's calls without results.
-                    _ if p["parentItemId"].is_string() && item["status"] != "declined" => None,
+                    _ if sub_agent && item["status"] != "declined" => None,
                     Some(status @ ("completed" | "failed")) => Some(json!({
                         "type": "tool_call_result",
                         "id": id,
@@ -1092,11 +1114,11 @@ not json
         let t = Transcript::parse(CAPTURED_08);
         assert_eq!(t.protocol_version(), None);
         assert_eq!(t.unsupported_protocol(), None);
-        // The capture predates the 0.8.7 version bump.
-        assert_eq!(t.koda_version(), Some("0.8.6"));
+        // The capture predates the 0.8.8 version bump.
+        assert_eq!(t.koda_version(), Some("0.8.7"));
         let b = t.behaviour(false);
         assert_eq!(b["protocol_version"], Value::Null);
-        assert_eq!(b["koda_version"], "0.8.6");
+        assert_eq!(b["koda_version"], "0.8.7");
         // Streams that name a protocol keep their version too.
         assert_eq!(
             Transcript::parse(CAPTURED_V4).koda_version(),

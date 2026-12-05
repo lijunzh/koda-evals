@@ -74,21 +74,51 @@ def plain(message):
     }
 
 
+CHILD_PROMPT = "find the note"
+
+
+def is_child(request):
+    """The sub-agent's requests start from the prompt the main agent gave it.
+
+    Through 0.8.7 a sub-agent had a loop of its own that didn't stream, so the
+    stub told it apart by that. Since 0.8.8 it runs the main agent's loop and
+    streams too, so the stub looks at its first user message instead.
+    """
+    first = next((m for m in request["messages"] if m["role"] == "user"), None)
+    return first is not None and CHILD_PROMPT in json.dumps(first.get("content"))
+
+
 def child_turn(request):
-    """A sub-agent tries a destructive command, reads one file, then answers."""
+    """A sub-agent tries a destructive command, reads one file, then answers.
+
+    Usage is the same 30 and 3 tokens a call whichever way it is asked for, so
+    every capture records the sub-agent alike.
+    """
     done = sum(m["role"] == "tool" for m in request["messages"])
     if done == 2:
-        return plain({"role": "assistant", "content": "found"})
-    name, args = [
-        ("Bash", {"command": "rm -rf notes"}),
-        ("Read", {"file_path": "notes_0.txt"}),
-    ][done]
-    call = {
-        "id": f"child-{done}",
-        "type": "function",
-        "function": {"name": name, "arguments": json.dumps(args)},
-    }
-    return plain({"role": "assistant", "tool_calls": [call]})
+        message = {"role": "assistant", "content": "found"}
+    else:
+        name, args = [
+            ("Bash", {"command": "rm -rf notes"}),
+            ("Read", {"file_path": "notes_0.txt"}),
+        ][done]
+        call = {
+            "id": f"child-{done}",
+            "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)},
+        }
+        message = {"role": "assistant", "tool_calls": [call]}
+    if not request.get("stream"):
+        return plain(message)
+    if "content" in message:
+        delta, finish = {"content": message["content"]}, "stop"
+    else:
+        delta, finish = {"tool_calls": [dict(message["tool_calls"][0], index=0)]}, "tool_calls"
+    return [
+        {"choices": [{"delta": delta}]},
+        {"choices": [{"delta": {}, "finish_reason": finish}]},
+        usage(30, 3),
+    ]
 
 
 def full_turn():
@@ -143,6 +173,9 @@ def serve(stub):
             if not self.path.endswith("/chat/completions"):
                 self.reply(404, "text/plain", "")
                 return
+            if is_child(request) and request.get("stream"):
+                self.stream(child_turn(request))
+                return
             if not request.get("stream"):
                 self.reply(200, "application/json", json.dumps(stub.complete(request)))
                 return
@@ -150,6 +183,9 @@ def serve(stub):
             if chunks is None:
                 self.reply(429, "text/plain", "slow down")
                 return
+            self.stream(chunks)
+
+        def stream(self, chunks):
             body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
             self.reply(200, "text/event-stream", body + "data: [DONE]\n\n")
 
