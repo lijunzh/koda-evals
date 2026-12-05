@@ -7,6 +7,14 @@
 # loop and the new compaction request. The bar is that baseline's, 17 of 19,
 # though the engine differs. Local, no API cost; LM Studio left loaded.
 #   ./target/release/koda-eval --keystore /nonexistent-keystore run runs/flashnext-088-check.toml
+#
+# Result, 20261205T011153Z (1h43m of task time, beside haiku-088-check and
+# Lijun's own use of LM Studio): 19 of 19, two above the bar and level with
+# flashnext-083-check. Slowest: bash-readonly-fail-closed 29m29s,
+# provider-flag-base-url 20m00s (passed at the time limit, as in 0.7.12),
+# bash-classifier-escapes 18m28s, which Haiku missed in haiku-088-check. Mean
+# tokens 689,378 a task (cache reads included; not comparable with the
+# llama-server runs' figures). No row delegated to a sub-agent.
 
 name = "flashnext-088-check"
 repeats = 1
