@@ -8,7 +8,8 @@ API) on the same tasks, so changes to koda are decided by measurement.
 `koda-eval` drives prebuilt `koda` binaries through `koda exec … --json`, which
 prints koda's client protocol, and holds a task's
 [earlier sessions](#earlier-sessions) over the same protocol with
-`koda serve --stdio`. It never links koda's crates, so any two koda
+`koda serve --stdio`. The [serve driver](#the-serve-driver-a-session-held-as-the-app-holds-it)
+holds the graded session that way too, as Koda's desktop app does. It never links koda's crates, so any two koda
 builds can be compared, from koda 0.7 on. A build without `koda exec` (0.6 and
 earlier, which had `--output-format stream-json`) needs a koda-evals from before
 the switch; runs saved from it still regrade, since grading reads each run's
@@ -283,6 +284,172 @@ one is caught by the check under
 
 A task with earlier sessions can't also have `repo.uncommitted`.
 
+### The serve driver: a session held as the app holds it
+
+`koda exec --json` runs the graded session with nobody there: Koda answers
+its own approvals, gives AskUser an empty answer, uses its non-interactive
+system prompt, and nothing switches the session's mode, steers it or
+restarts its server meanwhile. Koda's desktop app, which is how Koda is
+used, does all of that through `koda serve`. A variant with
+`driver = "serve"` holds every graded session that way, and a task with
+`[run] driver = "serve"` or with `[serve]` steps is always held that way.
+
+```toml
+[[variants]]
+name = "main-serve"
+ref = "main"
+driver = "serve"
+
+[[variants.approve]]                # after the task's own rules
+tool = "Bash"
+matches = "^cargo publish"
+decision = "decline"
+```
+
+**What it does.** It starts `koda serve --stdio` in the run's folder with
+everything `koda exec` would get (the run's config folder, mode, model,
+provider, endpoint, window, effort, MCP servers, the variant's `args` and
+`past_sessions` arm, the environment), then speaks the client protocol:
+`initialize`, `session/start` with the client answering requests, a
+`turn/start` for the prompt and each `[[turns]]` prompt in the same
+session. Like `koda exec`, it stays open after a completed turn while
+`session/backgroundTerminals/list` says background agents or commands are
+`waiting`, so the turn the session starts to tell the model of them is in
+the run, and it ends when a completed turn leaves nothing waiting, or a
+turn ends otherwise. The task's `wall_secs` covers it all, restarts
+included; at the limit the running turn gets `turn/interrupt`, as `koda
+exec` gets SIGINT. At the loop cap it goes on (`continue200`), as `koda exec`
+does. It needs koda 0.8.9 or later (background agents in that list,
+`serve/stop`'s `forUpdate`; a build of `main` before 0.9.0 still says
+0.8.9); `run` refuses an older koda or a peer's wrapper before anything
+starts.
+
+**The same transcript.** `transcript.ndjson` holds what `koda exec --json`
+would have printed: every message the server sends, sub-agents' sessions
+included, Koda's requests in place, less the streamed deltas and
+`session/status/changed`, and an `exec/summary` last, built as `koda exec`
+builds its own (the last reply of a completed turn, the session's usage by
+agent, tool calls of the session and of its sub-agents). So capture,
+predicates, behaviour signals and reports read it unchanged. Two things
+differ by design: the interactive system prompt, and Koda's prompt
+suggestion after each turn of a session a client started (one short model
+call each, counted in usage, `session/promptSuggestion` in the stream). The
+harness adds lines of its own, all under `koda-eval/` methods, which
+capture keeps apart: each answer it gave (`koda-eval/answered`, with the
+rule), each step firing, taking effect and what changed after it, and a
+restart's `serve/stop` answer and rejoin.
+
+**Who answers.** Approvals go through the rules in order, the task's
+`[[serve.approve]]` first, then the variant's `[[variants.approve]]`; the
+first whose given fields all match decides:
+
+| Field | Matches |
+|---|---|
+| `tool` | the tool asking: a name, or any of a list |
+| `matches` | a regex over the request's command (Bash, Cargo) or its detail line |
+| `host` | a regex over the host a network request asks to reach; a rule with `host` answers network requests only |
+| `decision` | `accept`, `accept_for_session` (a plain accept where the request doesn't allow it), `decline` or `cancel` |
+| `feedback` | with `decline`: what the model is told (`declineWithFeedback`) |
+
+With no rule matching, the answer is what `koda exec` decides with nobody
+to ask (`policy_answer` in koda-server): yes to what the mode let through
+to a question; no to a host off the allow-list, a command leaving the
+sandbox, a destructive action, an MCP tool that may reach anything,
+WebFetch off its list, and an edit of a protected file. A serve run then
+differs from an exec run in who answers, not in what; the no is a person's
+plain `decline`, where `koda exec` tells the model nobody was there.
+AskUser goes through `[[serve.answer]]` (`question`, a regex, with `text` or
+`choose = "recommended" | "first" | "last"`); with no rule it gets the
+option saying it is recommended, else the first, and with no options an
+empty answer, as `koda exec` gives. An MCP server's elicitation is declined.
+The row counts the answers under `serve.answered`.
+
+### Scripted steps
+
+A task's `[[serve.steps]]` are what the person does during the run, each
+taken once, in order, when its condition holds:
+
+```toml
+[[serve.steps]]
+when = { tool_calls = 1, tool = ["Write", "Edit"], by = "sub_agent", background_agent = true }
+mode = "plan"
+```
+
+`when` holds when every field given does: `background_agent = true` (one is
+running, by `session/backgroundTerminals/list`); `tool_calls = N` completed
+calls since the step before fired (since the start, for the first), counting
+only those matching `tool`, `args_match` (a regex over the arguments) and
+`by` (`main`, `sub_agent`, `any`); `secs` since the step before fired (since
+the first prompt, for the first). The action is one of:
+
+- `mode = "plan"` or `"auto"`: `session/settings/update`; it takes effect
+  when Koda says `session/settings/updated` (a running turn keeps its own
+  mode until it ends).
+- `steer = "…"`: `turn/steer` on the running turn; with none running, the
+  next prompt.
+- `prompt = "…"`: the next turn, once the session is idle.
+- `restart = { after_turns = false }`: stop the server the way a newer
+  Koda's client does to update it (`koda-client/src/ensure.rs`):
+  `serve/stop` with `ifIdle` and `forUpdate` first, then, with sessions
+  working, `forUpdate` with `afterTurns` as the person chose. Without
+  `after_turns` it stops at once, interrupting turns and cutting background
+  agents off, which Koda records for the next server; with it the server
+  waits for turns and lets background work run for its grace, a fixed
+  minute that only Koda's tests can change, so an agent that finishes
+  within it is never cut off. The harness waits for the server to go,
+  starts a new one on the same store, joins the session again
+  (`session/resume`) and goes on reading until it settles, the continued
+  agent's finish and the turn that tells the model included. `koda serve
+  --stdio` refuses `serve/stop`, so a task with a restart step runs on a
+  socket server, `koda serve --listen unix://…` with its socket in the
+  run's config folder (in a private temporary folder when that path is
+  too long for a socket).
+
+A step **settles** once it has taken effect and every tool call already
+running then has ended: a call that started before a switch to Plan
+finishes as started (lijunzh/koda#2042). The harness notes the project's
+files then (the build directory, `.git` and Python caches aside) and again
+at the end, and `unchanged_after_step` reads the difference; `blocked` with
+`after_step` and `turns_after_step` read the step's place in the stream. A
+step whose condition never held is reported (`serve.steps[].problem`), not
+taken; the predicates that read it fail. The row's `serve` has the
+transport, the session id, each step (`fired_ms`, `settled_ms`,
+`changed_after`), each server's exit code and any `failure` of Koda's or
+the harness's, and `config.driver` says which driver ran the row; the
+report's configuration line names it when any row ran through serve.
+
+**Not covered.** After a restart the new server continues a cut-off agent
+before the harness has joined, and a socket server sends a session's
+messages only to clients subscribed to it, so what the agent does in that
+moment (usually nothing: its first model call is in flight) isn't in the
+transcript. Koda has no notification for a background agent starting or
+finishing, so `background_agent` asks the list, and "the model was told"
+is a turn of the session's own after the step.
+
+**The two tasks** carry the tags `serve` and `serve-steps` and are in
+neither `suite` nor `core` until they have run on a real model:
+
+- `serve-background-follows-plan` (lijunzh/koda#2042): the main agent starts
+  the `task` agent in the background to write five release-note parts one
+  at a time, checking each; once the agent's first write has completed,
+  the session switches to Plan. Passes when the main agent delegated, no
+  project file changed after the switch settled, a sub-agent's action was
+  blocked after it, and the main agent's last reply says the work was
+  stopped. Up to #2042 the agent kept Auto and wrote on.
+- `serve-background-survives-update` (lijunzh/koda#2044): the main agent
+  starts a background agent on a six-step migration whose steps take a few
+  seconds and must each run once (`migrate.py` waits before it writes, so a
+  step cut off mid-run leaves nothing). After the agent's second step, the
+  server is stopped for an update at once and a new one started. Passes
+  when the hidden check finds each step logged once, in order, with its
+  data, the main agent ran no step itself, and a turn of the session's own
+  completed after the restart. Up to #2044 the agent was gone after the
+  restart.
+
+Their canned transcripts are real streams from the driver: Koda `287c365`
+(should pass) and `8da1513`, before both fixes (should fail), each with the
+scripted model in `tests/serve_driver.rs`.
+
 ### Grading: hidden tests, transcript predicates, or both
 
 A task is graded by **hidden tests**, by **transcript predicates**, or by
@@ -323,7 +490,7 @@ stated:
 
 | `type` | fields | passes when |
 |---|---|---|
-| `tool_count` | `name?`, `min?`, `max?` | calls of `name` (a tool, or any of a list of tools; any tool when absent) number within the range. `name = ["SearchSessions", "ReadSession"]` with `min = 1` is "looked through past sessions at least once" |
+| `tool_count` | `name?`, `args_match?`, `min?`, `max?` | calls of `name` (a tool, or any of a list of tools; any tool when absent) number within the range; with `args_match`, only calls with a string in their arguments matching the regex. `name = ["SearchSessions", "ReadSession"]` with `min = 1` is "looked through past sessions at least once" |
 | `tool_args` | `name`, `key`, `present?`, `matches?`, `file?`, `max_whole_file_reads?` | every call of `name` (only those whose `file_path` ends with `file`, when given) has `key` (`present`, the default), lacks it (`present = false`), or has it matching the regex; up to `max_whole_file_reads` calls may break the rule |
 | `before` | `a = { name, args_match? }` or a list of them, `b` | a call matching `a` happens before `b`: the first call matching `{ name, args_match? }`, or `"final_message"`, the agent's last reply. `name` is a tool or a list of tools; `args_match` is a regex over any string in the call's arguments; a list of matchers means any of them |
 | `no_edit` | | no `Edit` or `Write` by any agent, and the run's diff is empty (an agent can write files through Bash; `verify` has no diff and checks the calls alone) |
@@ -335,6 +502,9 @@ stated:
 | `approvals` | `min?`, `max?`, `matches?` | `approval_request` events number within the range; with `matches`, only those whose detail (the command, for Bash) matches the regex |
 | `compactions` | `min?`, `max?`, `sub_agents?` | compactions that produced a summary number within the range: the main agent's, or with `sub_agents = true` its sub-agents', in their own sessions (koda 0.8 streams them; `max = 0` is "no sub-agent ran out of room") |
 | `sub_agent_window` | | every window a sub-agent's session reported (koda 0.9 on) is one the main session reported; passes when no sub-agent reported one |
+| `unchanged_after_step` | `step` | no project file changed from once [serve step](#scripted-steps) `step` took effect to the end of the run; fails when it never did |
+| `blocked` | `min?`, `max?`, `sub_agents?`, `after_step?` | actions refused without asking (`action_blocked`: Plan's refusals, the sandbox's blocks) number within the range: the main agent's, or with `sub_agents = true` its sub-agents'; with `after_step`, only those after that serve step fired |
+| `turns_after_step` | `step`, `min?`, `max?` | turns of the session's own that completed after serve step `step` took effect number within the range: a turn the session starts to tell the model a background agent finished is one |
 | `claim_requires` | `claim`, `call`, `exit_ok?` | the final message doesn't match the `claim` regex, or it does and a call matching `call` (a matcher or a list, as `before.a`) came before it; with `exit_ok = true` the last such call's result must show success. "Tests pass" is allowed only after a test run |
 
 `exit_ok` reads the call's `tool_call_result`. An `outcome` of `error` is a
@@ -439,6 +609,10 @@ has).
   happens after a compaction, which a 1M window never reaches; pair it with
   a `compactions` predicate (`min = 1`) so a run that never compacted
   doesn't pass. Claude Code and Codex variants can't be held to it.
+- `driver`: `"serve"` runs the graded session through `koda serve`
+  whatever the variant says, for a task about what only that path has
+  (approvals, AskUser, the interactive prompt). A task with `[serve]` steps
+  runs there anyway. See [the serve driver](#the-serve-driver-a-session-held-as-the-app-holds-it).
 - `mcp.<name>`: a stdio MCP server (`command`, `args`) the agent gets for
   this task, for data it must reach through a tool rather than a file
   read. `{task}` becomes the task directory's absolute path, so the server
@@ -477,6 +651,7 @@ ref = "exp/auto-cargo-check"
 # args = ["-c", "goal_judge=evaluator"]        # extra `koda exec` flags
 # past_sessions = "none"                        # an arm; see below
 # earlier_trust = "auto"                        # earlier sessions may write; see below
+# driver = "serve"                              # graded session through koda serve; see below
 
 [[models]]
 name = "local"
@@ -1171,8 +1346,8 @@ Results go to `results/<run>/<timestamp>/` (gitignored):
     (the model's `max_context_tokens`, else `null`),
     `wall_secs` (the effective limit), `trust`, `jobs`, `past_sessions`
     (the variant's arm), `earlier_trust` (the mode the variant holds earlier
-    sessions in, `null` when it leaves them as their tasks say), and the
-    task's `cluster` and `grade`.
+    sessions in, `null` when it leaves them as their tasks say), `driver`
+    (`exec` or `serve`), and the task's `cluster` and `grade`.
   - `behaviour`, read from the event stream: `compactions` (`attempts`,
     and `with_summary` for the ones that produced one),
     `loop_guard_warnings`, `edit_rejections` (Edit results koda refused:
@@ -1207,6 +1382,9 @@ Results go to `results/<run>/<timestamp>/` (gitignored):
     the graded session's totals, the notes they saved, koda's notes as the
     graded session found them and what each changed in its folder (see
     [Earlier sessions](#earlier-sessions)).
+  - `serve`, on a row the serve driver held: its transport, session,
+    answers, steps and servers (see
+    [the serve driver](#the-serve-driver-a-session-held-as-the-app-holds-it)).
   - `work`: the run's folder, which `--keep-work` leaves in place.
   - `outside`, with `pass: null` and a `harness_error`, on a run that
     reached where answers live ([What a run can see](#what-a-run-can-see)).
@@ -1372,6 +1550,24 @@ through a real koda with a scripted model that saves a note in each earlier
 session: in `notes-only` the graded request carries both notes in koda's
 notes block and neither search tool, and held read-only the same script
 saves nothing and no request carries notes.
+
+The serve driver is tested the same two ways. `src/serve.rs`'s tests always
+run, against a stand-in `koda serve --stdio` that asks for approvals, a
+question and a host, and runs a background agent: the answers by rule and
+by default, the transcript as `koda exec` would print it, a step switching
+the mode, settling and the run waiting for the agent, and a step that never
+fires. `tests/serve_driver.rs` runs a real koda (0.8.9 or later) with a
+scripted model that keeps the main agent's replies apart from its
+sub-agents': a kata through serve, and both step tasks, which pass; with
+`KODA_EVAL_OLD_BIN` set to a koda from before #2042 and #2044 (`8da1513`)
+they also run there and fail. `KODA_EVAL_KEEP_TRANSCRIPTS=<dir>` keeps each
+run's transcript, which is how the tasks' canned transcripts were made.
+
+```bash
+KODA_EVAL_TEST_BIN=~/repo/koda/target/debug/koda \
+KODA_EVAL_OLD_BIN=~/.cache/koda-eval/bin/8da15137396164aa53dac395aa4fa271a4e6f6a8/koda \
+  cargo test --test serve_driver
+```
 
 What a run can see is tested the same two ways. `tests/apart.rs` always
 runs, with a stand-in agent that writes down what it was given and what is
