@@ -486,8 +486,10 @@ duplicated item. A build without #2048 stores a sub-agent's run only as it
 ends, so the read adds nothing for the running one, and its first moments
 stay missing, as before.
 
-**The two tasks** carry the tags `serve` and `serve-steps` and are in
-neither `suite` nor `core` until they have run on a real model:
+**The two tasks** carry the tags `serve` and `serve-steps`, and joined
+`suite` and `core` on 2026-12-06 (Lijun: "Yes, do both") after passing on a
+real model: Flash-Next on Koda `287c365` and Haiku on `53adaf3`, the 0.9.0
+candidate. They are the only real-model check of #2042 and #2044:
 
 - `serve-background-follows-plan` (lijunzh/koda#2042): the main agent starts
   the `task` agent in the background to write five release-note parts one
@@ -759,13 +761,13 @@ shared 131K cache and all failed. Each request runs at half speed or less,
 and a run of long tasks would keep hitting the cache limit. An API model is
 different: `jobs = 3` cut a Haiku pass from 17 minutes to 7.
 
-**The suite is the `suite` tag:** 34 tasks, what `runs/haiku-suite.toml` and
+**The suite is the `suite` tag:** 36 tasks, what `runs/haiku-suite.toml` and
 `runs/ornith-suite-128k.toml` select. Measurement tasks don't carry it, and a
 run file with neither `tasks` nor `tags` sweeps all of `tasks/`, measurement
 tasks included, so don't use that for a score. Changing what the suite holds,
 or how one of its tasks is graded, starts a new baseline.
 
-**`core` is the routine subset:** 21 of the 34, for PR checks and local-model
+**`core` is the routine subset:** 23 of the 36, for PR checks and local-model
 checks; the full `suite` runs before a release. It keeps all 13 behaviour
 tasks and controls, the two investigation tasks a local model still misses
 (`bash-classifier-escapes`, `bash-readonly-fail-closed`) and one task per
@@ -775,7 +777,10 @@ and `subagent-read-runbooks`, the one task where a model must hand real work
 to a sub-agent (Lijun, 2026-12-05: "Sub agent is core"; it joined `suite`
 with it, starting a new baseline), and `sandbox-plan-subagent-and-koda-folder`,
 the check of koda 0.9.0's write guards (Lijun, 2026-12-06: "Yes, open-request
-join core"; a new `core` baseline).
+join core"; a new `core` baseline), and the two `koda serve` step tasks,
+`serve-background-follows-plan` and `serve-background-survives-update`, the
+interactive path's checks of 0.9.0's background-agent changes (Lijun,
+2026-12-06; they joined `suite` with them, a new baseline for both).
 It leaves out tasks that repeat a kind already covered or that every model
 passes in seconds. Every `core` task is a `suite` task, so a `core` run
 compares task by task with full suite runs.
@@ -1694,7 +1699,7 @@ trust and agents, the configuration identity and behaviour signals on every
 row, the report grouped by cluster. Task metadata (`cluster`, `depth`,
 `judgement`, `grade`).
 
-**Current:** the canonical suite has 34 tasks selected by the `suite` tag.
+**Current:** the canonical suite has 36 tasks selected by the `suite` tag.
 New tasks need fail-first verification and maintainer validation before they
 join that baseline.
 
