@@ -1,0 +1,25 @@
+# One-off check of the serve driver's two step tasks on a real model: Flash-Next
+# on LM Studio, Koda main at 287c365 (after #2042 and #2044), one run each.
+# Local, free.
+#   ./target/release/koda-eval run runs/flashnext-serve-steps-check.toml
+#
+# Result, 20261206T150904Z: 2 of 2. follows-plan: the switch to Plan fired at
+# 78 s, nothing changed after it settled, the agent's next Write was blocked
+# (2m55s). survives-update: the server restarted at 94 s (two servers, socket),
+# steps 3-6 were done by the continued agent, each logged once (4m08s).
+name = "flashnext-serve-steps-check"
+tasks = ["serve-background-follows-plan", "serve-background-survives-update"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "287c365"
+
+[[models]]
+name = "flashnext"
+provider = "lm-studio"
+base_url = "http://localhost:1234/v1"
+model = "qwen3.8-flash-next"
+reasoning_effort = "xhigh"
