@@ -1,0 +1,26 @@
+# Check after the 0.9.0 review's ten fixes (lijunzh/koda#2032-#2037), on main
+# at e182a00, before the second review pass (Lijun, 2026-12-06: "Feel free to
+# use haiku for test if needed"). The routine `core` check; the compaction
+# task runs from haiku-review-fixes-compact, since #2037 changed compaction.
+# Last run: haiku-core on 2a8f3c0, 19 of 20, about $0.14. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-review-fixes-check.toml
+#
+# Result, 20261206T113508Z: 20 of 20, including bash-classifier-escapes
+# (missed on 2a8f3c0 and 0.8.8) and subagent-read-runbooks (one delegation,
+# no sub-agent compaction). 162 calls, all under 100K: 4.11M cache-read,
+# 0.39M cache-write, 87K output tokens, about $0.13.
+name = "haiku-review-fixes-check"
+repeats = 1
+tags = ["core"]
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "e182a00"  # lijunzh/koda main after #2033
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

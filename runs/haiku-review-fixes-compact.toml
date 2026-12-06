@@ -1,0 +1,24 @@
+# Compaction check after lijunzh/koda#2037 (the summary request keeps the
+# conversation's tools; a tool-call reply is asked again as text; Esc stops a
+# compaction), on main at e182a00 (Lijun, 2026-12-06: "Feel free to use haiku
+# for test if needed"). The task pins a 32K window, so it compacts. Last run:
+# haiku-088-compact-check, passed in 1m02s, about $0.06. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-review-fixes-compact.toml
+#
+# Result, 20261206T114130Z: passed in 2m00s with three compactions (12.5K
+# compaction tokens, 40% of the time, longest summary 8.7K characters), peak
+# context 87% of the 32K window. 23 calls, about $0.03.
+name = "haiku-review-fixes-compact"
+tasks = ["behaviour-spec-after-compact"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "e182a00"  # lijunzh/koda main after #2033
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
