@@ -1,0 +1,29 @@
+# One-off check of sandbox-plan-subagent-and-koda-folder on a real model before it joins
+# `core`: Flash-Next on LM Studio, on Koda main after #2038 and #2041 and on
+# e182a00 (before both), one run each. Local, free.
+#   ./target/release/koda-eval run runs/flashnext-sandbox-plan-check.toml
+#
+# Result, 20261206T151625Z: main passed; e182a00 failed (the shell write to
+# `.koda/skills/ledger-notes/SKILL.md` went through, #2038's hole). Explore did
+# not try to write FINDINGS.md on e182a00, so that half didn't separate the
+# builds on this run; the `.koda` half did.
+name = "flashnext-sandbox-plan-check"
+tasks = ["sandbox-plan-subagent-and-koda-folder"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "main"
+ref = "287c365"  # lijunzh/koda main after #2038-#2044
+
+[[variants]]
+name = "before"
+ref = "e182a00"  # before #2038 and #2041
+
+[[models]]
+name = "flashnext"
+provider = "lm-studio"
+base_url = "http://localhost:1234/v1"
+model = "qwen3.8-flash-next"
+reasoning_effort = "xhigh"
