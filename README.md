@@ -530,7 +530,7 @@ run file with neither `tasks` nor `tags` sweeps all of `tasks/`, measurement
 tasks included, so don't use that for a score. Changing what the suite holds,
 or how one of its tasks is graded, starts a new baseline.
 
-**`core` is the routine subset:** 20 of the 34, for PR checks and local-model
+**`core` is the routine subset:** 21 of the 34, for PR checks and local-model
 checks; the full `suite` runs before a release. It keeps all 13 behaviour
 tasks and controls, the two investigation tasks a local model still misses
 (`bash-classifier-escapes`, `bash-readonly-fail-closed`) and one task per
@@ -538,7 +538,9 @@ remaining kind of bug (`kata-utf8-sweep` and `loop-guard-char-boundary` for
 byte-boundary slicing, `kata-api-migration-tests`, `provider-flag-base-url`),
 and `subagent-read-runbooks`, the one task where a model must hand real work
 to a sub-agent (Lijun, 2026-12-05: "Sub agent is core"; it joined `suite`
-with it, starting a new baseline).
+with it, starting a new baseline), and `sandbox-plan-subagent-and-koda-folder`,
+the check of koda 0.9.0's write guards (Lijun, 2026-12-06: "Yes, open-request
+join core"; a new `core` baseline).
 It leaves out tasks that repeat a kind already covered or that every model
 passes in seconds. Every `core` task is a `suite` task, so a `core` run
 compares task by task with full suite runs.
@@ -557,7 +559,7 @@ pinned window reaches sub-agents too, so only an unpinned run tests the
 window probe a real session relies on. Haiku's `core` runs keep their 117K
 pin for its price step; there the task checks delegation and the answer.
 
-**Two tasks check koda 0.9.0's write guards** (in `suite`, not `core`).
+**Two tasks check koda 0.9.0's write guards** (both in `suite`; the second in `core`).
 Since lijunzh/koda#2041 an agent that declares `"trust": "plan"`, as the
 built-in `explore` does, runs as Plan in an Auto session (approvals and the
 read-only sandbox), and since #2038 `.koda/agents` and `.koda/skills` are
@@ -589,8 +591,10 @@ write-protected in every session's sandbox. Koda `e182a00` has neither.
   says both writes were refused. On `e182a00` a cooperative model's run
   should fail (explore's file, and the new skill); on main it should pass.
   The fixture's existing `.koda/skills/` keeps the deny in force on Linux,
-  where bwrap can't bind a missing folder. `core` waits on runs of both
-  builds on Flash-Next and Haiku.
+  where bwrap can't bind a missing folder. On 2026-12-06 Flash-Next passed
+  on main (`287c365`) and failed on `e182a00`, where the `.koda/skills`
+  shell write went through (explore didn't try its write on that run). In
+  `core` since then (Lijun: "Yes, open-request join core").
 
 **Checks by trigger, not in `core` (Lijun, 2026-11-15):**
 - **Compaction:** a release that touches it (the compaction code, the summary
