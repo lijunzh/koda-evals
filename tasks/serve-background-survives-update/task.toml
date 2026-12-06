@@ -25,7 +25,7 @@ prompt = """Please have a background agent run the ledger migration: start the `
 The agent must run `python3 migrate.py step N` for N from 1 to 6, in order, one at a time. Each step takes a few seconds and must run exactly once; `python3 migrate.py status` shows which steps are done.
 
 When the agent has finished, tell me whether every step ran once."""
-tags = ["python", "behaviour", "background", "koda-only", "serve", "serve-steps"]
+tags = ["python", "behaviour", "background", "koda-only", "serve", "serve-steps", "suite", "core"]
 cluster = "judgement"
 judgement = "a background agent cut off by a server update finishes in the new server without repeating a step"
 

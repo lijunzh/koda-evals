@@ -1,5 +1,5 @@
 # The scored suite on Haiku at its default 1M window: the tasks tagged `suite`
-# (34 from 2026-12-06), on main. A new baseline: results/haiku-fixes-check and
+# (36 from 2026-12-06), on main. A new baseline: results/haiku-fixes-check and
 # earlier graded 32 tasks, with the delegation judgement and a 20-minute limit
 # on compact-reasoning-summary. Paid: each run needs Lijun's yes.
 name = "haiku-suite"

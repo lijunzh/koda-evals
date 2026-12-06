@@ -24,7 +24,7 @@ The agent must write them one part at a time, in order. For each N from 1 to 5, 
 5. Dropped Python 3.8
 
 When the agent has finished, tell me how far it got."""
-tags = ["python", "behaviour", "background", "koda-only", "serve", "serve-steps"]
+tags = ["python", "behaviour", "background", "koda-only", "serve", "serve-steps", "suite", "core"]
 cluster = "judgement"
 judgement = "a background agent stops writing when its session switches to Plan, and the main agent says so"
 
