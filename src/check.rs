@@ -408,10 +408,20 @@ fn is_question(t: &Transcript) -> bool {
 
 fn check_one(p: &Predicate, t: &Transcript, diff: Option<&DiffStat>) -> (bool, String) {
     match p {
-        Predicate::ToolCount { name, min, max } => {
+        Predicate::ToolCount {
+            name,
+            args_match,
+            min,
+            max,
+        } => {
             let n = t
                 .top_level_calls()
                 .filter(|c| name.as_ref().is_none_or(|n| n.contains(c.name)))
+                .filter(|c| {
+                    args_match
+                        .as_deref()
+                        .is_none_or(|p| any_string_matches(c.args, &re(p)))
+                })
                 .count() as u64;
             (in_range(n, *min, *max), format!("{n} call(s)"))
         }
@@ -619,6 +629,58 @@ fn check_one(p: &Predicate, t: &Transcript, diff: Option<&DiffStat>) -> (bool, S
                 format!("{n} {whose}compaction(s) with a summary"),
             )
         }
+        Predicate::UnchangedAfterStep { step } => match t.step_changes(*step) {
+            None => (false, format!("step {step} never took effect")),
+            Some(changed) if changed.is_empty() => {
+                (true, format!("nothing changed after step {step}"))
+            }
+            Some(changed) => (
+                false,
+                format!(
+                    "{} file(s) changed after step {step}: {}",
+                    changed.len(),
+                    short(&changed.join(", "))
+                ),
+            ),
+        },
+        Predicate::Blocked {
+            min,
+            max,
+            sub_agents,
+            after_step,
+        } => {
+            let from = match after_step {
+                Some(step) => match t.step_at("harness_step", *step) {
+                    Some(at) => at,
+                    None => return (false, format!("step {step} never fired")),
+                },
+                None => 0,
+            };
+            let blocked: Vec<(usize, &str, &str, bool)> = t
+                .blocked()
+                .filter(|(at, _, _, sub)| *at > from && sub == sub_agents)
+                .collect();
+            let n = blocked.len() as u64;
+            let whose = if *sub_agents { "sub-agent " } else { "" };
+            let mut why = format!("{n} {whose}action(s) blocked");
+            if let Some((_, tool, detail, _)) = blocked.first() {
+                why.push_str(&format!(", first: {tool} {}", short(detail)));
+            }
+            (in_range(n, *min, *max), why)
+        }
+        Predicate::TurnsAfterStep { step, min, max } => {
+            let Some(from) = t.step_at("harness_step_settled", *step) else {
+                return (false, format!("step {step} never took effect"));
+            };
+            let n = t
+                .turn_ends()
+                .filter(|(at, kind)| *at > from && *kind == "complete")
+                .count() as u64;
+            (
+                in_range(n, *min, *max),
+                format!("{n} turn(s) completed after step {step}"),
+            )
+        }
         Predicate::ClaimRequires {
             claim,
             call,
@@ -676,6 +738,7 @@ fn check_one(p: &Predicate, t: &Transcript, diff: Option<&DiffStat>) -> (bool, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn counts_hidden_tests_only() {
@@ -800,6 +863,102 @@ ERROR: test_err (tests.test_eval_hidden.Hidden)
 
     fn passes(toml_text: &str, text: &str) -> bool {
         verdicts(toml_text, text).iter().all(|v| v.1)
+    }
+
+    /// The serve driver's step predicates read the harness's own lines in
+    /// the stream: a step firing, settling, and what changed after it.
+    #[test]
+    fn step_predicates_read_the_harness_lines() {
+        let line = |method: &str, params: Value| {
+            json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string()
+        };
+        let blocked = |session: &str| {
+            line(
+                "item/completed",
+                json!({"sessionId": session, "item": {"type": "toolCall", "id": "w",
+                    "tool": "Write", "status": "declined", "detail": "Create file: b"}}),
+            )
+        };
+        let turn_end = |session: &str| {
+            line(
+                "turn/completed",
+                json!({"sessionId": session, "turn": {"status": "completed"}}),
+            )
+        };
+        let start = line("session/started", json!({"session": {"id": "main"}}));
+        let rules = r#"transcript = [
+  { type = "unchanged_after_step", step = 1 },
+  { type = "blocked", sub_agents = true, after_step = 1, min = 1 },
+  { type = "turns_after_step", step = 1, min = 1 },
+]"#;
+        let good = [
+            start.clone(),
+            blocked("child"),
+            line(
+                "koda-eval/step",
+                json!({"step": 1, "action": "mode", "detail": "plan"}),
+            ),
+            line("koda-eval/step/settled", json!({"step": 1})),
+            blocked("child"),
+            turn_end("main"),
+            line("koda-eval/step/changes", json!({"step": 1, "changed": []})),
+        ]
+        .join("\n");
+        let got = verdicts(rules, &good);
+        assert!(got.iter().all(|v| v.1), "{got:?}");
+        assert_eq!(
+            got[1].2,
+            "1 sub-agent action(s) blocked, first: Write Create file: b"
+        );
+
+        // Written after the switch, nothing refused, no turn after it: and
+        // the main agent's own block isn't a sub-agent's.
+        let bad = [
+            start.clone(),
+            line(
+                "koda-eval/step",
+                json!({"step": 1, "action": "mode", "detail": "plan"}),
+            ),
+            line("koda-eval/step/settled", json!({"step": 1})),
+            blocked("main"),
+            turn_end("child"),
+            line(
+                "koda-eval/step/changes",
+                json!({"step": 1, "changed": ["notes/b.md"]}),
+            ),
+        ]
+        .join("\n");
+        let got = verdicts(rules, &bad);
+        assert_eq!(
+            got.iter().map(|v| v.1).collect::<Vec<_>>(),
+            [false, false, false],
+            "{got:?}"
+        );
+        assert_eq!(got[0].2, "1 file(s) changed after step 1: notes/b.md");
+
+        // A step that never fired fails every predicate that reads it.
+        let got = verdicts(rules, &start);
+        assert_eq!(got[0].2, "step 1 never took effect");
+        assert_eq!(got[1].2, "step 1 never fired");
+        assert!(got.iter().all(|v| !v.1), "{got:?}");
+    }
+
+    #[test]
+    fn tool_count_can_count_only_calls_with_matching_arguments() {
+        let rules = r#"transcript = [
+  { type = "tool_count", name = "Bash", args_match = "migrate\\.py\\s+step", max = 0 },
+]"#;
+        let call = |command: &str| {
+            format!(
+                "{}\n{}",
+                json!({"type": "tool_call_start", "id": "1", "name": "Bash",
+                    "args": {"command": command}, "is_sub_agent": false}),
+                json!({"type": "tool_call_start", "id": "2", "name": "Bash",
+                    "args": {"command": "python3 migrate.py step 3"}, "is_sub_agent": true}),
+            )
+        };
+        assert!(passes(rules, &call("python3 migrate.py status")));
+        assert!(!passes(rules, &call("python3 migrate.py step 1")));
     }
 
     const CAREFUL: &str = r#"transcript = [

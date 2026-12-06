@@ -21,6 +21,11 @@
 //! says how what they were told could have reached the graded session: the
 //! notes each saved and koda's notes as the graded session found them,
 //! what each changed in its folder, and the graded session's searches.
+//!
+//! A variant with `driver = "serve"`, or a task whose `[serve]` has steps,
+//! holds the graded session through `koda serve` instead of `koda exec`
+//! (`serve.rs`): the same transcript, with a scripted person answering
+//! Koda's requests and acting on what the stream shows.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -38,7 +43,7 @@ use serde_json::{Value, json};
 use crate::project::{self, Memory, Stage};
 use crate::task::{self, Task};
 use crate::transcript::{PAST_SESSION_TOOLS, Transcript};
-use crate::{build, check, earlier, keys, klog, proc, util};
+use crate::{build, check, earlier, keys, klog, proc, serve, util};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,6 +127,15 @@ pub struct Variant {
     /// variants only.
     #[serde(default)]
     pub earlier_trust: Option<String>,
+    /// How the graded session runs: `"exec"` (the default), `koda exec …
+    /// --json`; or `"serve"`, as a client of `koda serve` with a scripted
+    /// person answering its requests (`serve.rs`). Koda variants only.
+    #[serde(default)]
+    pub driver: Option<String>,
+    /// The serve driver's approval rules for this variant, tried after the
+    /// task's own (`[[variants.approve]]`).
+    #[serde(default)]
+    pub approve: Vec<serve::ApproveRule>,
 }
 
 /// An arm of the past-sessions comparison: what a graded session can reach
@@ -200,6 +214,8 @@ struct Built {
     args: Vec<String>,
     past_sessions: PastSessions,
     earlier_trust: Option<String>,
+    driver: String,
+    approve: Vec<serve::ApproveRule>,
 }
 
 impl Built {
@@ -261,6 +277,31 @@ fn check_past_sessions(variants: &[Built], tasks: &[&Task]) -> Result<()> {
                 task.id(),
                 variant.name,
                 variant.version
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a graded session through `koda serve` that can't be held: on a
+/// peer's wrapper, which takes `exec` alone, or on a koda older than the
+/// driver speaks to. A task with serve steps needs the driver whatever the
+/// variant says.
+fn check_drivers(variants: &[Built], tasks: &[&Task]) -> Result<()> {
+    for variant in variants {
+        let task = tasks.iter().find(|t| t.needs_serve());
+        let why = match (variant.driver.as_str(), task) {
+            ("serve", _) => format!("variant {:?} runs through koda serve", variant.name),
+            (_, Some(task)) => format!(
+                "task {} runs through koda serve (its [serve] steps or run.driver)",
+                task.id()
+            ),
+            _ => continue,
+        };
+        if let Err(e) = serve::supports(&variant.version) {
+            bail!(
+                "{why}, but variant {:?} can't: {e}. Leave the task or the variant out",
+                variant.name
             );
         }
     }
@@ -391,9 +432,12 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
             args: variant.args.clone(),
             past_sessions: variant.past_sessions,
             earlier_trust: variant.earlier_trust.clone(),
+            driver: variant.driver.clone().unwrap_or_else(|| "exec".into()),
+            approve: variant.approve.clone(),
         });
     }
     check_past_sessions(&variants, &tasks)?;
+    check_drivers(&variants, &tasks)?;
 
     // Keys the runs inherit from koda's keystore. Names only ever reach
     // the log and meta.json; the values go straight into the child's
@@ -433,6 +477,7 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
             "ref": v.git_ref, "sha": v.sha, "args": v.args,
             "past_sessions": v.is_koda().then(|| v.past_sessions.label()),
             "earlier_trust": v.earlier_trust,
+            "driver": v.driver,
         })).collect::<Vec<_>>(),
         // Task projects have no toolchain pin of their own, so they build
         // with rustup's default.
@@ -670,6 +715,9 @@ impl Job<'_> {
             args: &self.variant.args,
             past_sessions: self.variant.is_koda().then_some(self.variant.past_sessions),
             earlier_trust: self.variant.earlier_trust.as_deref(),
+            serve: (self.variant.driver == "serve" || self.task.needs_serve())
+                .then_some(&self.variant.approve[..]),
+            version: &self.variant.version,
             keeps_cwd: self.variant.keeps_cwd(),
             model: self.model,
             repeat: self.repeat,
@@ -732,6 +780,24 @@ fn validate(run: &RunFile) -> Result<()> {
         );
     }
     for variant in &run.variants {
+        if let Some(driver) = &variant.driver
+            && !crate::task::DRIVERS.contains(&driver.as_str())
+        {
+            bail!(
+                "run {:?}: variant {:?}: driver {driver:?} must be one of {}",
+                run.name,
+                variant.name,
+                crate::task::DRIVERS.join(", ")
+            );
+        }
+        for (i, rule) in variant.approve.iter().enumerate() {
+            rule.validate().with_context(|| {
+                format!(
+                    "run {:?}: variant {:?}: approve[{i}]",
+                    run.name, variant.name
+                )
+            })?;
+        }
         if let Some(trust) = &variant.earlier_trust
             && !crate::task::EARLIER_TRUST_MODES.contains(&trust.as_str())
         {
@@ -770,6 +836,11 @@ struct RunOne<'a> {
     /// The mode the variant holds every earlier session in, over each
     /// session's own; `None` leaves each as its task wrote it.
     earlier_trust: Option<&'a str>,
+    /// The variant's approval rules when the graded session runs through
+    /// `koda serve`; `None` runs it through `koda exec`.
+    serve: Option<&'a [serve::ApproveRule]>,
+    /// What the binary's `--version` printed.
+    version: &'a str,
     /// Whether the agent's shell stays where a command left it
     /// ([`Built::keeps_cwd`]).
     keeps_cwd: bool,
@@ -994,6 +1065,132 @@ impl RunOne<'_> {
         Ok(all)
     }
 
+    /// The graded session through `koda exec … --json`, and each follow-up
+    /// turn through `koda exec resume`.
+    fn exec_session(
+        &self,
+        project: &Path,
+        config: &Path,
+        arm: &[String],
+        transcript_path: &Path,
+    ) -> Result<proc::Finished> {
+        let task = self.task;
+        let first = [OsStr::new("exec"), OsStr::new(&task.spec.prompt)];
+        let mut agent = self.turn(&first, project, config, arm, self.wall_secs, false)?;
+        // A multi-turn task: each follow-up resumes the session the first
+        // turn opened, until a turn fails or the time is spent. The wall
+        // limit covers every turn together.
+        let mut elapsed = agent.elapsed;
+        for turn in &task.spec.turns {
+            if agent.timed_out || agent.exit != Some(0) {
+                break;
+            }
+            let so_far = Transcript::read(transcript_path)?;
+            let Some(id) = so_far
+                .summary
+                .as_ref()
+                .and_then(|s| s["session_id"].as_str())
+            else {
+                break;
+            };
+            let left = self.wall_secs.saturating_sub(elapsed.as_secs());
+            if left == 0 {
+                break;
+            }
+            let args = [
+                OsStr::new("exec"),
+                OsStr::new("resume"),
+                OsStr::new(id),
+                OsStr::new(&turn.prompt),
+            ];
+            agent = self.turn(&args, project, config, arm, left, true)?;
+            elapsed += agent.elapsed;
+        }
+        agent.elapsed = elapsed;
+        Ok(agent)
+    }
+
+    /// The graded session through `koda serve`, as an app holds it
+    /// (`serve.rs`): over stdio, or on a socket in the run's config folder
+    /// when a step restarts the server. The server gets what `koda exec`
+    /// would: the run's folder, mode, settings, flags and environment.
+    fn serve_session(
+        &self,
+        project: &Path,
+        config: &Path,
+        arm: &[String],
+        rules: &[serve::ApproveRule],
+    ) -> Result<serve::Ended> {
+        let task = self.task;
+        let transport = if task.spec.serve.restarts() {
+            serve::Transport::Socket
+        } else {
+            serve::Transport::Stdio
+        };
+        // Where `koda serve` would put it in the run's config folder; a
+        // Unix socket's path has to fit in about a hundred bytes (104 on
+        // macOS), so a deep run folder gets one in a private folder of the
+        // system's temporary directory instead, removed afterwards.
+        let mut socket = config.join("koda").join("serve").join("koda.sock");
+        let mut short = None;
+        if transport == serve::Transport::Socket && socket.as_os_str().len() > SOCKET_PATH_MAX {
+            let dir = std::env::temp_dir().join(format!("ke-{}", util::unguessable()));
+            std::fs::create_dir(&dir)?;
+            std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+            socket = dir.join("koda.sock");
+            short = Some(dir);
+        }
+        let stderr = self.art.join("stderr.log");
+        let server = || -> Result<Command> {
+            let log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&stderr)?;
+            let mut cmd = Command::new(self.bin);
+            cmd.arg("serve");
+            match transport {
+                serve::Transport::Stdio => {
+                    cmd.arg("--stdio");
+                }
+                serve::Transport::Socket => {
+                    cmd.arg("--listen")
+                        .arg(format!("unix://{}", socket.display()))
+                        .stdout(log.try_clone()?);
+                }
+            }
+            cmd.args(["--mode", self.trust])
+                .arg("--project-root")
+                .arg(project)
+                .stderr(log);
+            self.environment(&mut cmd, project, config);
+            cmd.args(self.args).args(arm);
+            self.settings(&mut cmd)?;
+            Ok(cmd)
+        };
+        let script = serve::Script {
+            cwd: project,
+            provider: &self.model.provider,
+            model: self.model.model.as_deref(),
+            base_url: self.model.base_url.as_deref(),
+            prompts: std::iter::once(task.spec.prompt.as_str())
+                .chain(task.spec.turns.iter().map(|t| t.prompt.as_str()))
+                .collect(),
+            limit: Duration::from_secs(self.wall_secs),
+            transcript: &self.art.join("transcript.ndjson"),
+            rules: task.spec.serve.approve.iter().chain(rules).collect(),
+            answers: &task.spec.serve.answer,
+            steps: &task.spec.serve.steps,
+            transport,
+            socket: &socket,
+            for_update: self.version.strip_prefix("koda ").unwrap_or(self.version),
+        };
+        let ended = serve::run(&server, &script);
+        if let Some(dir) = short {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        ended
+    }
+
     /// What this row was measured under, so rows from different run files
     /// compare.
     fn config(&self) -> Value {
@@ -1007,6 +1204,7 @@ impl RunOne<'_> {
             "memory": self.memory_label,
             "past_sessions": self.past_sessions.map(PastSessions::label),
             "earlier_trust": self.earlier_trust,
+            "driver": if self.serve.is_some() { "serve" } else { "exec" },
             "cluster": task.spec.cluster,
             "grade": task.spec.grade,
         })
@@ -1069,38 +1267,19 @@ impl RunOne<'_> {
         };
 
         let transcript_path = self.art.join("transcript.ndjson");
-        let first = [OsStr::new("exec"), OsStr::new(&task.spec.prompt)];
-        let mut agent = self.turn(&first, &project, &config, &arm, self.wall_secs, false)?;
-        // A multi-turn task: each follow-up resumes the session the first
-        // turn opened, until a turn fails or the time is spent. The wall
-        // limit covers every turn together.
-        let mut elapsed = agent.elapsed;
-        for turn in &task.spec.turns {
-            if agent.timed_out || agent.exit != Some(0) {
-                break;
-            }
-            let so_far = Transcript::read(&transcript_path)?;
-            let Some(id) = so_far
-                .summary
-                .as_ref()
-                .and_then(|s| s["session_id"].as_str())
-            else {
-                break;
+        let mut held = None;
+        let agent = if let Some(rules) = self.serve {
+            let ended = self.serve_session(&project, &config, &arm, rules)?;
+            let agent = proc::Finished {
+                exit: ended.exit,
+                timed_out: ended.timed_out,
+                elapsed: ended.elapsed,
             };
-            let left = self.wall_secs.saturating_sub(elapsed.as_secs());
-            if left == 0 {
-                break;
-            }
-            let args = [
-                OsStr::new("exec"),
-                OsStr::new("resume"),
-                OsStr::new(id),
-                OsStr::new(&turn.prompt),
-            ];
-            agent = self.turn(&args, &project, &config, &arm, left, true)?;
-            elapsed += agent.elapsed;
-        }
-        agent.elapsed = elapsed;
+            held = Some(ended);
+            agent
+        } else {
+            self.exec_session(&project, &config, &arm, &transcript_path)?
+        };
         // koda's own log says why a turn failed ("LLM inference failed" on
         // stderr doesn't). Keep it with the run's other evidence.
         keep_koda_log(&config, self.art, "koda.log", false);
@@ -1154,6 +1333,14 @@ impl RunOne<'_> {
         });
         if let Some(earlier) = &earlier {
             row["earlier"] = json!(earlier);
+        }
+        if let Some(ended) = &held {
+            // Koda refused what the driver needs, or the harness had
+            // trouble: say so rather than "agent failed".
+            if let (Some(why), false) = (&ended.failure, pass) {
+                row["failure"] = json!(format!("serve: {why}"));
+            }
+            row["serve"] = json!(ended);
         }
         // What the agent reached that isn't its run's: a row that read where
         // answers live says nothing about the agent's work.
@@ -1263,6 +1450,8 @@ const HARNESS_ENV_PREFIXES: [&str; 4] = [
 
 /// The folder every run can write in and no run has to itself: agents park
 /// files there by name, and the next run can read them (`outside.rs`).
+/// The longest socket path used as it is: macOS takes 104 bytes, Linux 108.
+const SOCKET_PATH_MAX: usize = 100;
 const SHARED_TMP: &str = "/tmp";
 
 /// Where the earlier sessions' part of koda's log goes.
@@ -2152,7 +2341,74 @@ provider = "anthropic"
             args: args.iter().map(|a| a.to_string()).collect(),
             past_sessions,
             earlier_trust: None,
+            driver: "exec".into(),
+            approve: Vec::new(),
         }
+    }
+
+    /// The serve driver runs only on a koda new enough for it: a variant
+    /// that asks for it, or a task whose steps need it, is refused on a
+    /// peer's wrapper or an older koda before anything starts.
+    #[test]
+    fn the_serve_driver_is_refused_where_it_cant_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let task_dir = tmp.path().join("k");
+        for (rel, text) in [
+            ("fixture/a.txt", ""),
+            ("solution/a.txt", ""),
+            ("hidden/should-pass.ndjson", ""),
+            ("hidden/should-fail.ndjson", ""),
+        ] {
+            let path = task_dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let toml = |more: &str| {
+            format!(
+                "id = \"k\"\nprompt = \"p\"\n[repo]\nfixture = \"fixture\"\nsolution = \"solution\"\n\
+                 [check]\n[[check.transcript]]\ntype = \"turn_end\"\nkind = \"complete\"\n{more}"
+            )
+        };
+        std::fs::write(task_dir.join("task.toml"), toml("")).unwrap();
+        let plain = Task::load(&task_dir).unwrap();
+        std::fs::write(
+            task_dir.join("task.toml"),
+            toml("[[serve.steps]]\nwhen = { secs = 1 }\nmode = \"plan\"\n"),
+        )
+        .unwrap();
+        let stepped = Task::load(&task_dir).unwrap();
+        assert!(stepped.needs_serve() && !plain.needs_serve());
+
+        let serving = |version: &str| {
+            let mut v = built(version, PastSessions::Search, &[]);
+            v.driver = "serve".into();
+            v
+        };
+        check_drivers(&[serving("koda 0.8.9")], &[&plain, &stepped]).unwrap();
+        check_drivers(&[built("koda 0.8.3", PastSessions::Search, &[])], &[&plain]).unwrap();
+        let err = format!(
+            "{:#}",
+            check_drivers(&[serving("koda 0.8.8")], &[&plain]).unwrap_err()
+        );
+        assert!(err.contains("needs koda 0.8.9 or later"), "{err}");
+        let err = format!(
+            "{:#}",
+            check_drivers(
+                &[built("codex-cli 0.63.0", PastSessions::Search, &[])],
+                &[&stepped]
+            )
+            .unwrap_err()
+        );
+        assert!(err.contains("task k runs through koda serve"), "{err}");
+
+        // A step predicate needs the step it names.
+        std::fs::write(
+            task_dir.join("task.toml"),
+            toml("[[check.transcript]]\ntype = \"unchanged_after_step\"\nstep = 1\n"),
+        )
+        .unwrap();
+        let err = format!("{:#}", Task::load(&task_dir).unwrap_err());
+        assert!(err.contains("reads serve step 1"), "{err}");
     }
 
     /// A peer agent has no store for earlier sessions, so neither an arm

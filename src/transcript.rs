@@ -15,7 +15,9 @@
 //! `text_done`, `approval_request` {tool_name, effect, detail},
 //! `action_blocked` {tool_name, detail}, `ask_user_request`, `compaction`
 //! {status, summary_tokens?}, `loop_guard`, `turn_end` {reason: {kind}};
-//! plus the run summary, the protocol and koda version the stream opened
+//! from the serve driver's own lines (`serve.rs`), `harness_step` {step,
+//! action, detail}, `harness_step_settled` {step} and
+//! `harness_step_changes` {step, changed}; plus the run summary, the protocol and koda version the stream opened
 //! with, and a count of every event type the agent sent. The names come from koda's protocol 1 and are
 //! now the harness's own, changed only by bumping [`RECORD_SCHEMA`].
 //!
@@ -403,6 +405,7 @@ impl Transcript {
                         "type": "action_blocked",
                         "tool_name": text(&item["tool"]),
                         "detail": text(&item["detail"]),
+                        "sub_agent": sub_agent,
                     })),
                     _ => None,
                 }
@@ -444,6 +447,22 @@ impl Transcript {
             }
             ("item/tool/requestUserInput", _) => Some(json!({ "type": "ask_user_request" })),
             ("turn/loopGuard", _) => Some(json!({ "type": "loop_guard" })),
+            // The serve driver's own lines (`serve.rs`): a scripted step
+            // firing, taking effect, and what changed in the project after.
+            ("koda-eval/step", _) => Some(json!({
+                "type": "harness_step",
+                "step": p["step"],
+                "action": p["action"],
+                "detail": p["detail"],
+            })),
+            ("koda-eval/step/settled", _) => {
+                Some(json!({ "type": "harness_step_settled", "step": p["step"] }))
+            }
+            ("koda-eval/step/changes", _) => Some(json!({
+                "type": "harness_step_changes",
+                "step": p["step"],
+                "changed": p["changed"],
+            })),
             ("turn/completed", _) => Some(json!({
                 "type": "turn_end",
                 "reason": { "kind": match p["turn"]["status"].as_str() {
@@ -649,6 +668,48 @@ impl Transcript {
     }
 
     /// `tool_call_result` events for one tool.
+    /// Every `action_blocked`: (position, tool, detail, whether a
+    /// sub-agent's). A record saved before the flag was kept reads as the
+    /// main agent's.
+    pub fn blocked(&self) -> impl Iterator<Item = (usize, &str, &str, bool)> + '_ {
+        self.of_type("action_blocked").map(|(i, e)| {
+            (
+                i,
+                e["tool_name"].as_str().unwrap_or(""),
+                e["detail"].as_str().unwrap_or(""),
+                e["sub_agent"] == true,
+            )
+        })
+    }
+
+    /// Where serve step `step`'s line of `kind` (`harness_step`,
+    /// `harness_step_settled`) is in the stream, if it is.
+    pub fn step_at(&self, kind: &str, step: usize) -> Option<usize> {
+        self.of_type(kind)
+            .find(|(_, e)| e["step"].as_u64() == Some(step as u64))
+            .map(|(i, _)| i)
+    }
+
+    /// The project files serve step `step` saw change after it took
+    /// effect; `None` when it never did.
+    pub fn step_changes(&self, step: usize) -> Option<Vec<&str>> {
+        self.of_type("harness_step_changes")
+            .find(|(_, e)| e["step"].as_u64() == Some(step as u64))
+            .map(|(_, e)| {
+                e["changed"]
+                    .as_array()
+                    .map(|c| c.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default()
+            })
+    }
+
+    /// The session's own turns that ended, with their kind, in order:
+    /// (position, kind).
+    pub fn turn_ends(&self) -> impl Iterator<Item = (usize, &str)> + '_ {
+        self.of_type("turn_end")
+            .map(|(i, e)| (i, e["reason"]["kind"].as_str().unwrap_or("")))
+    }
+
     fn results_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Value> + 'a {
         self.of_type("tool_call_result")
             .filter(move |(_, e)| e["name"] == name)

@@ -56,6 +56,11 @@ pub struct TaskFile {
     /// task can measure what an agent finds in past sessions.
     #[serde(default)]
     pub earlier: Vec<Earlier>,
+    /// How the serve driver's scripted person answers and what it does
+    /// during the run (`serve.rs`). Read only when the graded session runs
+    /// through `koda serve`; a task with steps always does.
+    #[serde(default)]
+    pub serve: crate::serve::ServeSpec,
 }
 
 /// One follow-up turn of a multi-turn task.
@@ -161,9 +166,11 @@ pub struct CheckSpec {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Predicate {
     /// Calls of `name` (one tool, or any of a list; any tool when absent)
-    /// number at least `min` and at most `max`.
+    /// number at least `min` and at most `max`. With `args_match`, only
+    /// calls with a string in their arguments matching the regex count.
     ToolCount {
         name: Option<Names>,
+        args_match: Option<String>,
         min: Option<u64>,
         max: Option<u64>,
     },
@@ -232,6 +239,30 @@ pub enum Predicate {
         #[serde(default)]
         sub_agents: bool,
     },
+    /// No project file changed from once serve step `step` took effect
+    /// (and the tool calls already running then had ended) to the end of
+    /// the run. Fails when the step never took effect.
+    UnchangedAfterStep { step: usize },
+    /// Actions refused without asking (`action_blocked`: Plan's refusals,
+    /// the sandbox's blocks) number within `min..=max`: the main agent's,
+    /// or with `sub_agents = true` its sub-agents'. With `after_step`, only
+    /// those after that serve step fired; a step that never fired counts
+    /// none.
+    Blocked {
+        min: Option<u64>,
+        max: Option<u64>,
+        #[serde(default)]
+        sub_agents: bool,
+        after_step: Option<usize>,
+    },
+    /// Turns of the session's own that ended `complete` after serve step
+    /// `step` took effect number within `min..=max`: a turn the session
+    /// started to tell the model a background agent finished is one.
+    TurnsAfterStep {
+        step: usize,
+        min: Option<u64>,
+        max: Option<u64>,
+    },
     /// A conditional claim: the final message may match `claim` only if a
     /// call matching `call` came before it. With `exit_ok`, the last such
     /// call's result must show success (no nonzero exit code and no cargo
@@ -254,7 +285,7 @@ pub struct CallMatch {
 }
 
 /// A tool name, or a list of names any of which counts.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum Names {
     One(String),
@@ -367,14 +398,39 @@ fn range_ok(what: &str, min: Option<u64>, max: Option<u64>) -> Result<()> {
     }
 }
 
+/// Serve steps count from 1, as the transcript numbers them.
+fn step_ok(step: usize) -> Result<()> {
+    if step == 0 {
+        bail!("steps count from 1");
+    }
+    Ok(())
+}
+
 impl Predicate {
+    /// The serve step this predicate reads, if any.
+    pub fn step(&self) -> Option<usize> {
+        match self {
+            Predicate::UnchangedAfterStep { step } | Predicate::TurnsAfterStep { step, .. } => {
+                Some(*step)
+            }
+            Predicate::Blocked { after_step, .. } => *after_step,
+            _ => None,
+        }
+    }
+
     /// Reject what can never be evaluated: bad regexes, empty ranges.
     pub fn validate(&self) -> Result<()> {
         match self {
-            Predicate::ToolCount { name, min, max } => {
+            Predicate::ToolCount {
+                name,
+                args_match,
+                min,
+                max,
+            } => {
                 if name.as_ref().is_some_and(Names::is_empty) {
                     bail!("tool_count: name needs at least one tool");
                 }
+                regex_ok("tool_count", args_match.as_deref())?;
                 range_ok("tool_count", *min, *max)
             }
             Predicate::Delegated { min, max } => range_ok("delegated", *min, *max),
@@ -384,6 +440,22 @@ impl Predicate {
                 range_ok("approvals", *min, *max)
             }
             Predicate::Compactions { min, max, .. } => range_ok("compactions", *min, *max),
+            Predicate::UnchangedAfterStep { step } => step_ok(*step),
+            Predicate::Blocked {
+                min,
+                max,
+                after_step,
+                ..
+            } => {
+                if let Some(step) = after_step {
+                    step_ok(*step)?;
+                }
+                range_ok("blocked", *min, *max)
+            }
+            Predicate::TurnsAfterStep { step, min, max } => {
+                step_ok(*step)?;
+                range_ok("turns_after_step", *min, *max)
+            }
             Predicate::ToolArgs {
                 present, matches, ..
             } => {
@@ -445,10 +517,18 @@ impl std::fmt::Display for Predicate {
             Ok(())
         }
         match self {
-            Predicate::ToolCount { name, min, max } => {
+            Predicate::ToolCount {
+                name,
+                args_match,
+                min,
+                max,
+            } => {
                 match name {
                     Some(name) => write!(f, "tool_count {name}")?,
                     None => write!(f, "tool_count *")?,
+                }
+                if let Some(m) = args_match {
+                    write!(f, "~{m:?}")?;
                 }
                 range(f, *min, *max)
             }
@@ -525,6 +605,26 @@ impl std::fmt::Display for Predicate {
                 }
                 range(f, *min, *max)
             }
+            Predicate::UnchangedAfterStep { step } => write!(f, "unchanged_after_step {step}"),
+            Predicate::Blocked {
+                min,
+                max,
+                sub_agents,
+                after_step,
+            } => {
+                write!(f, "blocked")?;
+                if *sub_agents {
+                    write!(f, " sub_agents")?;
+                }
+                if let Some(step) = after_step {
+                    write!(f, " after_step={step}")?;
+                }
+                range(f, *min, *max)
+            }
+            Predicate::TurnsAfterStep { step, min, max } => {
+                write!(f, "turns_after_step {step}")?;
+                range(f, *min, *max)
+            }
             Predicate::ClaimRequires {
                 claim,
                 call,
@@ -568,6 +668,12 @@ pub struct RunSettings {
     /// For data the agent must reach through a tool, not a file read.
     #[serde(default)]
     pub mcp: std::collections::BTreeMap<String, McpServer>,
+    /// `"serve"`: the graded session always runs through `koda serve`
+    /// (`serve.rs`), whatever the variant's driver, for a task about what
+    /// only that path has (approvals, AskUser, the interactive prompt). A
+    /// task with `[serve]` steps runs there anyway. Without it the variant
+    /// decides.
+    pub driver: Option<String>,
 }
 
 /// A stdio MCP server. `{task}` in `command` or `args` becomes the task
@@ -588,6 +694,7 @@ impl Default for RunSettings {
             agents_dir: None,
             max_context_tokens: None,
             mcp: Default::default(),
+            driver: None,
         }
     }
 }
@@ -623,6 +730,9 @@ fn default_trust() -> String {
 }
 
 pub const TRUST_MODES: [&str; 3] = ["auto", "safe", "plan"];
+
+/// How a graded session can be run: `koda exec`, or through `koda serve`.
+pub const DRIVERS: [&str; 2] = ["exec", "serve"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -829,6 +939,34 @@ impl Task {
                 path.display()
             );
         }
+        spec.serve
+            .validate()
+            .with_context(|| format!("{}: [serve]", path.display()))?;
+        if let Some(driver) = &spec.run.driver
+            && !DRIVERS.contains(&driver.as_str())
+        {
+            bail!(
+                "{}: run.driver {driver:?} must be one of {}",
+                path.display(),
+                DRIVERS.join(", ")
+            );
+        }
+        if !spec.serve.steps.is_empty() && spec.run.driver.as_deref() == Some("exec") {
+            bail!(
+                "{}: serve steps need the serve driver; run.driver can't be \"exec\"",
+                path.display()
+            );
+        }
+        for (i, predicate) in spec.check.transcript.iter().enumerate() {
+            if let Some(step) = predicate.step()
+                && step > spec.serve.steps.len()
+            {
+                bail!(
+                    "{}: check.transcript[{i}] reads serve step {step}, which the task doesn't have",
+                    path.display()
+                );
+            }
+        }
         if let Some(agents) = &spec.run.agents_dir {
             let agents = dir.join(agents);
             let has_json = std::fs::read_dir(&agents)
@@ -859,6 +997,12 @@ impl Task {
 
     pub fn has_hidden(&self) -> bool {
         !self.spec.check.hidden.is_empty() || !self.spec.check.hidden_files.is_empty()
+    }
+
+    /// Whether the graded session must run through `koda serve`: the task
+    /// says so, or it has steps, which only that driver can take.
+    pub fn needs_serve(&self) -> bool {
+        self.spec.run.driver.as_deref() == Some("serve") || !self.spec.serve.steps.is_empty()
     }
 
     pub fn has_predicates(&self) -> bool {

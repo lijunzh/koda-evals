@@ -56,6 +56,17 @@ pub fn verify(tasks: &[&Task], koda_repo: &Path, earlier_trust: Option<&str>) ->
             fair &= ok;
             notes.push(note);
         }
+        if task.needs_serve() {
+            // Steps act on what a model does, so only a run takes them;
+            // loading the task checked how they are written, and the
+            // canned transcripts carry what they leave in the stream.
+            notes.push(match task.spec.serve.steps.len() {
+                0 => "runs through koda serve".to_string(),
+                n => format!(
+                    "runs through koda serve with {n} scripted step(s), taken only in a run"
+                ),
+            });
+        }
         if !task.spec.earlier.is_empty() {
             let (ok, note) = verify_earlier(task, earlier_trust);
             fair &= ok;

@@ -125,6 +125,9 @@ struct Config {
     trust: Option<String>,
     /// `null` on rows from before the run file had `memory`.
     memory: Option<String>,
+    /// `exec` or `serve`; `null` on rows from before the serve driver,
+    /// which all ran through `koda exec`.
+    driver: Option<String>,
 }
 
 use crate::klog;
@@ -198,6 +201,7 @@ fn parse_rows(text: &str, dir: Option<&Path>) -> Result<Vec<Row>> {
                 wall_secs: config["wall_secs"].as_u64(),
                 trust: config["trust"].as_str().map(str::to_string),
                 memory: config["memory"].as_str().map(str::to_string),
+                driver: config["driver"].as_str().map(str::to_string),
             },
             compactions: behaviour["compactions"]["attempts"].as_u64(),
             edit_rejections: behaviour["edit_rejections"].as_u64(),
@@ -657,8 +661,19 @@ fn configuration(rows: &[Row], jobs: u64) -> String {
     } else {
         format!(" · memory {memory}")
     };
+    // Named only when a row ran through `koda serve`, so the line of an
+    // ordinary run reads as it always has.
+    let drivers: Vec<String> = with
+        .iter()
+        .map(|r| r.config.driver.clone().unwrap_or_else(|| "exec".into()))
+        .collect();
+    let driver = if drivers.iter().any(|d| d == "serve") {
+        format!(" · driver {}", distinct(drivers.into_iter()))
+    } else {
+        String::new()
+    };
     format!(
-        "Configuration: {} · trust {trust} · wall_secs {wall} · jobs {jobs}{memory}\n\n",
+        "Configuration: {} · trust {trust} · wall_secs {wall} · jobs {jobs}{memory}{driver}\n\n",
         per_model.join("; ")
     )
 }
