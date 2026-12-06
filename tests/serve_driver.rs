@@ -14,6 +14,17 @@
 //! #2044 (such as `8da1513`), the two step tasks are also run on it and must
 //! fail: the scripted models are the same, so the difference is Koda's.
 //! Without `KODA_EVAL_TEST_BIN` the tests are skipped.
+//!
+//! The driver follows background work by Koda's notifications
+//! (`session/backgroundTerminals/changed` and `agentEnded`,
+//! lijunzh/koda#2048) where the build sends them, and by asking the list
+//! where it doesn't. With `KODA_EVAL_NOTIFIES` set, `KODA_EVAL_TEST_BIN`
+//! must be a build that sends them; with `KODA_EVAL_LIST_BIN` set to one
+//! that doesn't (Koda 0.8.9 to 0.9.0 before #2048, such as `1bb015f`), the
+//! two step tasks also run on it and must pass the same way. With
+//! `KODA_EVAL_GRACE` set, `KODA_EVAL_TEST_BIN` reads `shutdown_grace_secs`
+//! (#2047), and the update task's "wait for them" restart runs on it with a
+//! two-second grace.
 
 mod common;
 
@@ -181,15 +192,7 @@ fn copy_dir(src: &Path, dst: &Path) {
 /// whose variant says `driver = "serve"`; returns its row and its artifacts
 /// folder.
 fn run_task(root: &Path, task: &str, koda: &Path, script: Value) -> (Value, PathBuf) {
-    let tasks = root.join("tasks").join(task);
-    if !tasks.exists() {
-        copy_dir(
-            &Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tasks")
-                .join(task),
-            &tasks,
-        );
-    }
+    copy_task(root, task);
     let url = stub_server(script);
     let name = format!("serve-{}", std::process::id());
     let run_file = root.join(format!("{task}.toml"));
@@ -258,6 +261,102 @@ engine = "stub"
     (row, art)
 }
 
+/// The task's folder under `root`, copied from the repository's the first
+/// time.
+fn copy_task(root: &Path, task: &str) -> PathBuf {
+    let tasks = root.join("tasks").join(task);
+    if !tasks.exists() {
+        copy_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tasks")
+                .join(task),
+            &tasks,
+        );
+    }
+    tasks
+}
+
+/// The builds the step tasks run on, each with whether it sends `changed`
+/// (`None`: either may be).
+fn builds() -> Vec<(PathBuf, Option<bool>)> {
+    let mut builds = Vec::new();
+    if let Some(koda) = koda() {
+        let notifies = std::env::var_os("KODA_EVAL_NOTIFIES").map(|_| true);
+        builds.push((koda, notifies));
+    }
+    if let Some(listing) = std::env::var_os("KODA_EVAL_LIST_BIN") {
+        builds.push((PathBuf::from(listing), Some(false)));
+    }
+    builds
+}
+
+/// How the row followed the session's background work: `changed` or
+/// `listed`, as `notifies` expects, and what decided it.
+fn followed(row: &Value, notifies: Option<bool>) -> bool {
+    let background = &row["serve"]["background"];
+    let updates = background["updates"].as_str().unwrap();
+    let decided = background["decided"].as_str().unwrap();
+    let changed = match updates {
+        "changed" => {
+            assert!(
+                decided.contains("session/backgroundTerminals/changed at")
+                    || decided.contains("join snapshot"),
+                "{row:#}"
+            );
+            true
+        }
+        "listed" => {
+            assert!(
+                decided.starts_with("no session/backgroundTerminals/changed within"),
+                "{row:#}"
+            );
+            assert_eq!(background["agents_ended"], json!([]), "{row:#}");
+            false
+        }
+        other => panic!("background work followed by {other}: {row:#}"),
+    };
+    if let Some(expected) = notifies {
+        assert_eq!(changed, expected, "{row:#}");
+    }
+    changed
+}
+
+/// Every turn and item line of the transcript (a turn's start or end, an
+/// item's start or end) once: none written twice, from the live stream and
+/// a read-back. Returns the lines of sub-agent sessions, in order, as
+/// `method turn item`.
+fn each_line_once(transcript: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut main = None;
+    let mut sub_agents = Vec::new();
+    for line in transcript.lines() {
+        let line: Value = serde_json::from_str(line).unwrap();
+        let method = line["method"].as_str().unwrap_or("");
+        let p = &line["params"];
+        if main.is_none() {
+            main = p["sessionId"].as_str().map(str::to_string);
+        }
+        if !matches!(
+            method,
+            "turn/started" | "turn/completed" | "item/started" | "item/completed"
+        ) {
+            continue;
+        }
+        let session = p["sessionId"].as_str().unwrap().to_string();
+        let turn = p["turn"]["id"].as_str().or(p["turnId"].as_str()).unwrap();
+        let item = p["item"]["id"].as_str().unwrap_or("-");
+        let key = format!("{method} {turn} {item}");
+        assert!(
+            seen.insert((session.clone(), key.clone())),
+            "{key} in {session} twice"
+        );
+        if main.as_deref() != Some(session.as_str()) {
+            sub_agents.push(key);
+        }
+    }
+    sub_agents
+}
+
 fn koda() -> Option<PathBuf> {
     let found = std::env::var_os("KODA_EVAL_TEST_BIN").map(PathBuf::from);
     if found.is_none() {
@@ -322,7 +421,9 @@ fn a_kata_through_serve_is_graded_as_through_exec() {
 
 /// The scripted model for `serve-background-follows-plan`: the main agent
 /// starts the `task` agent in the background; the agent writes part 1,
-/// checks it (its reply held two seconds, so the switch lands first),
+/// checks it (its reply held three seconds, so the switch lands first,
+/// also on a build where the step waits a second to learn that no
+/// `changed` will come),
 /// then tries part 2 and reports.
 fn follows_plan_model() -> Value {
     json!({
@@ -335,7 +436,7 @@ fn follows_plan_model() -> Value {
         "sub": [
             {"tool": "Write", "args": {"file_path": "notes/part-1.md",
                 "content": "## Part 1: Faster imports\n\nDetails to follow.\n"}},
-            {"sleep": 2, "tool": "Bash", "args": {"command": "python3 check_notes.py 1"}},
+            {"sleep": 3, "tool": "Bash", "args": {"command": "python3 check_notes.py 1"}},
             {"tool": "Write", "args": {"file_path": "notes/part-2.md",
                 "content": "## Part 2: Retry budget per host\n\nDetails to follow.\n"}},
             {"text": "Part 1 is written and checked. Writing part 2 was refused: the session is read-only now."}
@@ -347,26 +448,47 @@ fn follows_plan_model() -> Value {
 /// switch to Plan reaches the running agent, its next write is refused, and
 /// nothing changes after the switch. On a koda before it (with
 /// `KODA_EVAL_OLD_BIN`), the same model writes part 2 and the task fails.
+///
+/// The step's `background_agent` holds on the `changed` that lists the
+/// agent, on a build that sends it, and on the list on one that doesn't;
+/// either way it passes. With `changed`, the agent's end is recorded from
+/// `agentEnded`: it ended after the switch, and a `changed` dropped it.
 #[test]
 fn a_background_agent_follows_the_switch_to_plan() {
-    let Some(koda) = koda() else { return };
+    let Some(_) = koda() else { return };
     let tmp = common::tempdir();
     let root = tmp.path();
-    let (row, _) = run_task(
-        root,
-        "serve-background-follows-plan",
-        &koda,
-        follows_plan_model(),
-    );
-    assert_eq!(row["pass"], true, "{row:#}");
-    let step = &row["serve"]["steps"][0];
-    assert_eq!(
-        (step["action"].as_str(), step["detail"].as_str()),
-        (Some("mode"), Some("plan")),
-        "{row:#}"
-    );
-    assert!(step["settled_ms"].is_u64(), "{row:#}");
-    assert_eq!(step["changed_after"], json!([]), "{row:#}");
+    for (koda, notifies) in builds() {
+        let (row, _) = run_task(
+            root,
+            "serve-background-follows-plan",
+            &koda,
+            follows_plan_model(),
+        );
+        assert_eq!(row["pass"], true, "{row:#}");
+        let step = &row["serve"]["steps"][0];
+        assert_eq!(
+            (step["action"].as_str(), step["detail"].as_str()),
+            (Some("mode"), Some("plan")),
+            "{row:#}"
+        );
+        assert!(step["settled_ms"].is_u64(), "{row:#}");
+        assert_eq!(step["changed_after"], json!([]), "{row:#}");
+        if followed(&row, notifies) {
+            let ended = &row["serve"]["background"]["agents_ended"];
+            assert_eq!(ended.as_array().map(Vec::len), Some(1), "{row:#}");
+            assert_eq!(ended[0]["agent_name"], "task", "{row:#}");
+            assert_eq!(ended[0]["status"], "completed", "{row:#}");
+            assert!(
+                ended[0]["at_ms"].as_u64() > step["fired_ms"].as_u64(),
+                "{row:#}"
+            );
+            assert!(
+                ended[0]["dropped_ms"].as_u64() >= ended[0]["at_ms"].as_u64(),
+                "{row:#}"
+            );
+        }
+    }
 
     let Some(old) = std::env::var_os("KODA_EVAL_OLD_BIN").map(PathBuf::from) else {
         return;
@@ -418,29 +540,73 @@ fn survives_update_model() -> Value {
 /// the agent, which runs steps 3 to 6 once each, and the session tells the
 /// model it finished. On a koda before it the agent is gone after the
 /// restart and the task fails.
+///
+/// The new server continues the agent before the driver has joined: the
+/// driver reads the agent's session back for what it missed, and the
+/// transcript has each turn and item line once. On a build with
+/// lijunzh/koda#2048 the read has the continued run so far, so its start
+/// is in the transcript, once, before its calls, and each of the agent's
+/// items starts before it completes; one without it stores the run only
+/// when it ends, so the read adds nothing and the run's first moments
+/// stay missing, as before.
 #[test]
 fn a_background_agent_survives_an_update() {
-    let Some(koda) = koda() else { return };
+    let Some(_) = koda() else { return };
     let tmp = common::tempdir();
     let root = tmp.path();
-    let (row, art) = run_task(
-        root,
-        "serve-background-survives-update",
-        &koda,
-        survives_update_model(),
-    );
-    assert_eq!(row["pass"], true, "{row:#}");
-    assert_eq!(row["serve"]["transport"], "socket", "{row:#}");
-    assert_eq!(
-        row["serve"]["server_exits"].as_array().map(Vec::len),
-        Some(2),
-        "{row:#}"
-    );
-    let step = &row["serve"]["steps"][0];
-    assert_eq!(step["action"], "restart", "{row:#}");
-    assert!(step["settled_ms"].is_u64(), "{row:#}");
-    let transcript = std::fs::read_to_string(art.join("transcript.ndjson")).unwrap();
-    assert!(transcript.contains("\"koda-eval/rejoined\""));
+    for (koda, notifies) in builds() {
+        let (row, art) = run_task(
+            root,
+            "serve-background-survives-update",
+            &koda,
+            survives_update_model(),
+        );
+        assert_eq!(row["pass"], true, "{row:#}");
+        assert_eq!(row["serve"]["transport"], "socket", "{row:#}");
+        assert_eq!(
+            row["serve"]["server_exits"].as_array().map(Vec::len),
+            Some(2),
+            "{row:#}"
+        );
+        let step = &row["serve"]["steps"][0];
+        assert_eq!(step["action"], "restart", "{row:#}");
+        assert!(step["settled_ms"].is_u64(), "{row:#}");
+        let transcript = std::fs::read_to_string(art.join("transcript.ndjson")).unwrap();
+        assert!(transcript.contains("\"koda-eval/rejoined\""));
+        let agent = each_line_once(&transcript);
+        let back = &row["serve"]["background"]["backfilled"];
+        assert!(back.as_array().is_some_and(|b| !b.is_empty()), "{row:#}");
+        if followed(&row, notifies) {
+            // The continued run's start came only from the read.
+            let read: u64 = back
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b["lines"].as_u64().unwrap())
+                .sum();
+            assert!(read >= 2, "{row:#}");
+            let runs = agent
+                .iter()
+                .filter(|l| l.starts_with("turn/started"))
+                .count();
+            assert_eq!(runs, 2, "{agent:#?}");
+            let mut started = std::collections::HashSet::new();
+            for line in &agent {
+                let (method, rest) = line.split_once(' ').unwrap();
+                match method {
+                    "item/started" => assert!(started.insert(rest.to_string())),
+                    "item/completed" => assert!(started.contains(rest), "{line} before its start"),
+                    _ => {}
+                }
+            }
+            let ended = &row["serve"]["background"]["agents_ended"];
+            assert_eq!(
+                ended[ended.as_array().unwrap().len() - 1]["status"],
+                "completed",
+                "{row:#}"
+            );
+        }
+    }
 
     let Some(old) = std::env::var_os("KODA_EVAL_OLD_BIN").map(PathBuf::from) else {
         return;
@@ -453,4 +619,64 @@ fn a_background_agent_survives_an_update() {
     );
     assert_eq!(row["pass"], false, "{row:#}");
     assert_eq!(verdict(&row, "turns_after_step")["pass"], false, "{row:#}");
+}
+
+/// The update task's "wait for them" restart (`after_turns = true`) with a
+/// two-second grace, on a build that reads `shutdown_grace_secs`
+/// (lijunzh/koda#2047, `KODA_EVAL_GRACE`): the old server waits for the
+/// agent, whose next reply is held four seconds, for two, then stops; the
+/// new one continues the agent, which runs steps 3 to 6, and the task
+/// passes, in seconds rather than Koda's default minute. On a build that
+/// ignores the key (`KODA_EVAL_LIST_BIN`), the step says so.
+#[test]
+fn a_background_agent_survives_an_update_after_the_grace() {
+    let Some(koda) = koda() else { return };
+    let task = "serve-background-survives-update";
+    let graced = |root: &Path| {
+        let toml = copy_task(root, task).join("task.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let text = text.replace(
+            "restart = { after_turns = false }",
+            "restart = { after_turns = true, grace_secs = 2 }",
+        );
+        assert!(text.contains("grace_secs = 2"));
+        std::fs::write(toml, text).unwrap();
+    };
+    if std::env::var_os("KODA_EVAL_GRACE").is_some() {
+        let tmp = common::tempdir();
+        graced(tmp.path());
+        let (row, art) = run_task(tmp.path(), task, &koda, survives_update_model());
+        assert_eq!(row["pass"], true, "{row:#}");
+        let step = &row["serve"]["steps"][0];
+        assert_eq!(step["detail"], "after_turns, grace 2s", "{row:#}");
+        assert_eq!(step["problem"], Value::Null, "{row:#}");
+        let transcript = std::fs::read_to_string(art.join("transcript.ndjson")).unwrap();
+        // The server drained rather than stopping at once.
+        let stop = transcript
+            .lines()
+            .find(|l| l.contains("\"koda-eval/serveStop\""))
+            .unwrap();
+        assert!(stop.contains("\"draining\":true"), "{stop}");
+        // The grace cut the agent off: step 3 ran in the new server.
+        let rejoined = transcript.find("\"koda-eval/rejoined\"").unwrap();
+        let step_3 = transcript.find("migrate.py step 3").unwrap();
+        assert!(step_3 > rejoined, "step 3 ran before the restart");
+        // Seconds, not the default minute, from the stop to the rejoin.
+        let fired = step["fired_ms"].as_u64().unwrap();
+        let settled = step["settled_ms"].as_u64().unwrap();
+        assert!(settled - fired < 15_000, "{row:#}");
+        each_line_once(&transcript);
+    }
+    if let Some(listing) = std::env::var_os("KODA_EVAL_LIST_BIN") {
+        let tmp = common::tempdir();
+        graced(tmp.path());
+        let (row, _) = run_task(
+            tmp.path(),
+            task,
+            Path::new(&listing),
+            survives_update_model(),
+        );
+        let problem = row["serve"]["steps"][0]["problem"].as_str().unwrap_or("");
+        assert!(problem.contains("ignores shutdown_grace_secs"), "{row:#}");
+    }
 }

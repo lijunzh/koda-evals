@@ -313,8 +313,8 @@ provider, endpoint, window, effort, MCP servers, the variant's `args` and
 `initialize`, `session/start` with the client answering requests, a
 `turn/start` for the prompt and each `[[turns]]` prompt in the same
 session. Like `koda exec`, it stays open after a completed turn while
-`session/backgroundTerminals/list` says background agents or commands are
-`waiting`, so the turn the session starts to tell the model of them is in
+background agents or commands are `waiting` ([how it knows](#following-background-work)),
+so the turn the session starts to tell the model of them is in
 the run, and it ends when a completed turn leaves nothing waiting, or a
 turn ends otherwise. The task's `wall_secs` covers it all, restarts
 included; at the limit the running turn gets `turn/interrupt`, as `koda
@@ -376,7 +376,9 @@ mode = "plan"
 ```
 
 `when` holds when every field given does: `background_agent = true` (one is
-running, by `session/backgroundTerminals/list`); `tool_calls = N` completed
+running: the latest `session/backgroundTerminals/changed` lists one, or on a
+build without it the list does; see [Following background work](#following-background-work));
+`tool_calls = N` completed
 calls since the step before fired (since the start, for the first), counting
 only those matching `tool`, `args_match` (a regex over the arguments) and
 `by` (`main`, `sub_agent`, `any`); `secs` since the step before fired (since
@@ -394,11 +396,17 @@ the first prompt, for the first). The action is one of:
   working, `forUpdate` with `afterTurns` as the person chose. Without
   `after_turns` it stops at once, interrupting turns and cutting background
   agents off, which Koda records for the next server; with it the server
-  waits for turns and lets background work run for its grace, a fixed
-  minute that only Koda's tests can change, so an agent that finishes
-  within it is never cut off. The harness waits for the server to go,
+  waits for turns and lets background work run for its grace, a minute
+  unless `grace_secs` (0 to 300, with `after_turns = true` only) sets
+  `shutdown_grace_secs` in the run's `config.toml` (lijunzh/koda#2047), so
+  an agent that finishes within it is never cut off and one that doesn't is
+  carried over. A build from before #2047 says the key is unknown
+  (`configWarning`) and keeps its minute; the step's `problem` says so.
+  The harness waits for the server to go,
   starts a new one on the same store, joins the session again
-  (`session/resume`) and goes on reading until it settles, the continued
+  (`session/resume`), [reads back](#following-background-work) what the
+  session's background agents did before it joined, and goes on reading
+  until it settles, the continued
   agent's finish and the turn that tells the model included. `koda serve
   --stdio` refuses `serve/stop`, so a task with a restart step runs on a
   socket server, `koda serve --listen unix://…` with its socket in the
@@ -414,17 +422,69 @@ at the end, and `unchanged_after_step` reads the difference; `blocked` with
 step whose condition never held is reported (`serve.steps[].problem`), not
 taken; the predicates that read it fail. The row's `serve` has the
 transport, the session id, each step (`fired_ms`, `settled_ms`,
-`changed_after`), each server's exit code and any `failure` of Koda's or
-the harness's, and `config.driver` says which driver ran the row; the
-report's configuration line names it when any row ran through serve.
+`changed_after`), each server's exit code, `background` (below) and any
+`failure` of Koda's or the harness's, and `config.driver` says which driver
+ran the row; the report's configuration line names it when any row ran
+through serve.
 
-**Not covered.** After a restart the new server continues a cut-off agent
-before the harness has joined, and a socket server sends a session's
-messages only to clients subscribed to it, so what the agent does in that
-moment (usually nothing: its first model call is in flight) isn't in the
-transcript. Koda has no notification for a background agent starting or
-finishing, so `background_agent` asks the list, and "the model was told"
-is a turn of the session's own after the step.
+### Following background work
+
+**Told as it changes.** A build with lijunzh/koda#2048 sends
+`session/backgroundTerminals/changed`, the whole background list each time
+it changes (and right after a `session/resume`), and
+`session/backgroundTerminals/agentEnded` (`completed`, `failed` or
+`stopped`) as a background agent ends, before the `changed` that drops it.
+The driver keeps the latest `changed` and reads it: `background_agent`
+holds on one that lists an agent, and while one says something is
+`waiting` the run stays open without asking. Once one says nothing waits,
+one list confirms it, since a turn can end before the `changed` for an
+agent it started arrives. Both notifications stay in the transcript, as
+`koda exec --json` prints them. Each `agentEnded` goes into the row's
+`serve.background.agents_ended` (`agent_id`, `agent_name`,
+`agent_session_id`, `status`, `at_ms`, and `dropped_ms`, when the `changed`
+without it came). "The model was told" is still read from the stream: a
+turn of the session's own completing after the step (`turns_after_step`).
+
+**The fallback.** Koda 0.8.9 to 0.9.0 before #2048 never sends `changed`,
+and nothing says which kind of build it is (both say 0.8.9 today), so the
+driver decides from what it sees, and `serve.background.updates` says what
+it decided (`changed`, `listed`, or `undecided` when nothing ran in the
+background) and `decided` why. The first `changed` decides `changed`. The
+other way needs background work known to be running: once an `InvokeAgent`
+or `Bash` call of the session's own with `run_in_background` completes, or
+the list names something, a build with #2048 sends `changed` within about
+50 ms; with none in a second, the driver decides `listed` and asks
+`session/backgroundTerminals/list` every half second from then on, as it
+always did. Until it has decided, `background_agent` doesn't hold (a step
+waits at most that second). After a restart, a build with #2048 sends the
+join snapshot right after `session/resume`'s answer; with no `changed`
+within three seconds of it, an undecided driver decides `listed`.
+
+**Read back after a restart.** The new server continues a cut-off agent as
+it starts, before the harness joins, and a socket server sends a session's
+messages only to clients that joined it, so the continued run's start, its
+prompt and maybe a call never come live. While it rejoins, the driver holds
+back what arrives; then it writes what the `session/resume` answer has of
+the session's own turns it never saw (a turn the new server ran before the
+join), takes the join snapshot (or, on a build without it, the list), and
+calls `session/read` with `includeTurns` for the session of each agent
+running and each sub-agent session whose run it saw start and not end. With
+#2048 that read includes the running turn so far, its open items too. From
+each turn it hasn't seen end it writes the lines the live stream would have
+had: `turn/started`, each item's `item/started` (as a call starts: in
+progress, no output) and, for an item that has ended, `item/completed`, and
+`turn/completed` for a turn that is over (the run the restart cut off,
+`interrupted`). A `koda-eval/readBack` line (`sessionId`, `agentId`,
+`lines`, any `problem`) goes before them, and the row's
+`serve.background.backfilled` has the same. Then what was held goes in, as
+it came, followed by the live stream. **Each turn and item line is written
+once:** the driver keeps every turn start and end and every item start and
+end it wrote, by session, turn id and item id, and drops a later one with
+the same key, whether it came live after the read or was read after it
+came live. So the transcript stays what `koda exec --json` prints, with no
+duplicated item. A build without #2048 stores a sub-agent's run only as it
+ends, so the read adds nothing for the running one, and its first moments
+stay missing, as before.
 
 **The two tasks** carry the tags `serve` and `serve-steps` and are in
 neither `suite` nor `core` until they have run on a real model:
@@ -1556,15 +1616,32 @@ run, against a stand-in `koda serve --stdio` that asks for approvals, a
 question and a host, and runs a background agent: the answers by rule and
 by default, the transcript as `koda exec` would print it, a step switching
 the mode, settling and the run waiting for the agent, and a step that never
-fires. `tests/serve_driver.rs` runs a real koda (0.8.9 or later) with a
+fires; a step firing on `changed` without asking the list and the agent's
+end recorded from `agentEnded`, and a step falling back to the list on a
+build that sends no `changed`; and a restart under a running agent, from a
+build with the join snapshot and one without, after which the agent's
+session is read back and each of its turn and item lines is in the
+transcript once, in order. `tests/serve_driver.rs` runs a real koda (0.8.9
+or later) with a
 scripted model that keeps the main agent's replies apart from its
-sub-agents': a kata through serve, and both step tasks, which pass; with
+sub-agents': a kata through serve, and both step tasks, which pass, with
+each turn and item line once after the restart; with
 `KODA_EVAL_OLD_BIN` set to a koda from before #2042 and #2044 (`8da1513`)
-they also run there and fail. `KODA_EVAL_KEEP_TRANSCRIPTS=<dir>` keeps each
+they also run there and fail. `KODA_EVAL_NOTIFIES` says `KODA_EVAL_TEST_BIN`
+sends `changed` (#2048), and the tests then check the driver followed it and
+recorded the agents' ends; `KODA_EVAL_LIST_BIN` names a build that doesn't
+(`1bb015f`), on which both step tasks also run and pass by the list.
+`KODA_EVAL_GRACE` says `KODA_EVAL_TEST_BIN` reads `shutdown_grace_secs`
+(#2047): the update task then also runs with `restart = { after_turns =
+true, grace_secs = 2 }`, the agent cut off after the grace and finished in
+the new server; on `KODA_EVAL_LIST_BIN` the same step reports that the key
+was ignored. `KODA_EVAL_KEEP_TRANSCRIPTS=<dir>` keeps each
 run's transcript, which is how the tasks' canned transcripts were made.
 
 ```bash
 KODA_EVAL_TEST_BIN=~/repo/koda/target/debug/koda \
+KODA_EVAL_NOTIFIES=1 KODA_EVAL_GRACE=1 \
+KODA_EVAL_LIST_BIN=~/.cache/koda-eval/bin/1bb015f…/koda \
 KODA_EVAL_OLD_BIN=~/.cache/koda-eval/bin/8da15137396164aa53dac395aa4fa271a4e6f6a8/koda \
   cargo test --test serve_driver
 ```

@@ -19,8 +19,21 @@
 //! Koda asks the client in place, and an `exec/summary` last, built the way
 //! `exec` builds its own (`koda-cli/src/headless.rs`). Like `exec`, the run
 //! stays open after a turn while the session's background agents and
-//! commands run (`session/backgroundTerminals/list`'s `waiting`), and ends
-//! once a completed turn leaves nothing waiting. The harness adds lines of
+//! commands run (`waiting`), and ends once a completed turn leaves nothing
+//! waiting.
+//!
+//! **Background work** is followed by Koda's notifications where the build
+//! sends them (lijunzh/koda#2048): `session/backgroundTerminals/changed`,
+//! the whole list each time it changes and right after a join, and
+//! `agentEnded`. A build that never sends `changed` (Koda 0.8.9 to 0.9.0
+//! before #2048) is told apart by its silence: none within a second of
+//! background work visibly starting, or of a `session/resume` answer, and
+//! the driver asks `session/backgroundTerminals/list` instead, as it always
+//! did ([`Updates`]). After a restart the driver reads back each running
+//! agent's session (`session/read`) for what it did before the join, and
+//! writes every turn and item line once ([`Driver::rejoin`]).
+//!
+//! The harness adds lines of
 //! its own, every one under a `koda-eval/` method: a step firing, taking
 //! effect, and what changed after it, and each answer it gave. Capture
 //! (`transcript.rs`) keeps the steps for the predicates that read them.
@@ -75,8 +88,20 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
 /// How long a socket server gets to start listening.
 const LISTEN_WAIT: Duration = Duration::from_secs(30);
 
-/// How often an idle session's background work is asked about.
+/// How often an idle session's background work is asked about, on a
+/// build that doesn't say when it changes.
 const POLL: Duration = Duration::from_millis(500);
+
+/// How long a `session/backgroundTerminals/changed` gets to arrive once
+/// background work is seen starting (an `InvokeAgent` or `Bash` call with
+/// `run_in_background`, or a list naming something) before the driver
+/// decides the server sends none and asks the list instead. Koda sends it
+/// within about 50 ms of the change (lijunzh/koda#2048).
+const CHANGED_WAIT: Duration = Duration::from_secs(1);
+
+/// How long the join snapshot (the `changed` Koda sends right after a
+/// `session/resume` answer, lijunzh/koda#2048) gets to arrive.
+const JOIN_WAIT: Duration = Duration::from_secs(3);
 
 /// How long a timed-out turn gets to stop once interrupted.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(10);
@@ -155,7 +180,9 @@ pub struct Step {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct When {
-    /// A background agent is running (`session/backgroundTerminals/list`).
+    /// A background agent is running: the latest
+    /// `session/backgroundTerminals/changed` lists one, or, from a build
+    /// that never sends it, `session/backgroundTerminals/list` does.
     #[serde(default)]
     pub background_agent: bool,
     /// At least this many tool calls completed since the step before fired
@@ -177,12 +204,17 @@ pub struct When {
 #[serde(deny_unknown_fields)]
 pub struct Restart {
     /// Let running turns finish and background work run on for Koda's grace
-    /// (a minute, not settable from outside) before it stops, as a user
-    /// who answers "wait" does; without it the server stops at once,
-    /// interrupting turns and cutting background agents off, which the next
-    /// server continues.
+    /// (a minute, or `grace_secs`) before it stops, as a user who answers
+    /// "wait" does; without it the server stops at once, interrupting turns
+    /// and cutting background agents off, which the next server continues.
     #[serde(default)]
     pub after_turns: bool,
+    /// With `after_turns`: the server's grace for background work, in
+    /// seconds (0 to 300), written to the run's `config.toml` as
+    /// `shutdown_grace_secs` before the first server starts
+    /// (lijunzh/koda#2047). A build from before it reports the key as
+    /// unknown and keeps its minute.
+    pub grace_secs: Option<u64>,
 }
 
 const DECISIONS: [&str; 4] = ["accept", "accept_for_session", "decline", "cancel"];
@@ -266,8 +298,33 @@ impl ServeSpec {
             {
                 bail!("{what}: tool, args_match and by filter tool_calls, which isn't given");
             }
+            if let Some(restart) = &step.restart
+                && let Some(grace) = restart.grace_secs
+            {
+                if !restart.after_turns {
+                    bail!("{what}: grace_secs goes with after_turns = true only");
+                }
+                if grace > 300 {
+                    bail!("{what}: grace_secs {grace} is past Koda's 300");
+                }
+            }
+        }
+        let graces: std::collections::BTreeSet<u64> = self
+            .steps
+            .iter()
+            .filter_map(|s| s.restart.as_ref()?.grace_secs)
+            .collect();
+        if graces.len() > 1 {
+            bail!("serve.steps: one grace_secs for the run; the config file has one");
         }
         Ok(())
+    }
+
+    /// The grace a restart step asks for, for the run's `config.toml`.
+    pub fn grace_secs(&self) -> Option<u64> {
+        self.steps
+            .iter()
+            .find_map(|s| s.restart.as_ref()?.grace_secs)
     }
 
     /// Whether a step restarts the server, which needs the socket server.
@@ -286,11 +343,13 @@ impl Step {
         } else if let Some(text) = &self.prompt {
             ("prompt", text.clone())
         } else {
-            let after = self.restart.as_ref().is_some_and(|r| r.after_turns);
-            (
-                "restart",
-                if after { "after_turns" } else { "now" }.to_string(),
-            )
+            let restart = self.restart.clone().unwrap_or_default();
+            let detail = match (restart.after_turns, restart.grace_secs) {
+                (true, Some(grace)) => format!("after_turns, grace {grace}s"),
+                (true, None) => "after_turns".to_string(),
+                _ => "now".to_string(),
+            };
+            ("restart", detail)
         }
     }
 }
@@ -407,9 +466,64 @@ pub struct Ended {
     pub steps: Vec<StepOutcome>,
     /// Each server's exit code, in order; `None` when a signal ended it.
     pub server_exits: Vec<Option<i32>>,
+    /// How the session's background work was followed.
+    pub background: Background,
     /// Why the session can't be counted on, when it can't: the harness's
     /// trouble or Koda's refusal, not the model's.
     pub failure: Option<String>,
+}
+
+/// How the driver learns what runs in the session's background.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Updates {
+    /// Not known: nothing was seen running in the background.
+    #[default]
+    Undecided,
+    /// From `session/backgroundTerminals/changed` (lijunzh/koda#2048).
+    Changed,
+    /// By asking `session/backgroundTerminals/list` every half second: the
+    /// build never sent `changed` (Koda 0.8.9 to 0.9.0 before #2048).
+    Listed,
+}
+
+/// The session's background work, as the row records it.
+#[derive(Debug, Default, Serialize)]
+pub struct Background {
+    pub updates: Updates,
+    /// What decided `updates`.
+    pub decided: Option<String>,
+    /// Background agents' ends, from `session/backgroundTerminals/agentEnded`.
+    pub agents_ended: Vec<AgentEnded>,
+    /// Sub-agent sessions read back after a restart.
+    pub backfilled: Vec<Backfilled>,
+}
+
+/// A background agent's end.
+#[derive(Debug, Serialize)]
+pub struct AgentEnded {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub agent_session_id: Option<String>,
+    /// `completed`, `failed` or `stopped`.
+    pub status: String,
+    pub at_ms: u64,
+    /// When a `changed` without it came; `None` if none did.
+    pub dropped_ms: Option<u64>,
+}
+
+/// A session read back after a restart, for what the driver missed while
+/// it reconnected.
+#[derive(Debug, Serialize)]
+pub struct Backfilled {
+    pub session_id: String,
+    /// The background agent whose session it is, when known.
+    pub agent_id: Option<String>,
+    /// Lines written from the read, items and turn starts and ends; none
+    /// when the live stream had everything.
+    pub lines: u64,
+    /// Why it couldn't be read.
+    pub problem: Option<String>,
 }
 
 /// Why the conversation stopped early.
@@ -578,6 +692,30 @@ struct Driver<'a> {
     /// Whether the last turn's end was the restart's doing: the session
     /// isn't done then, as its background agents go on in the new server.
     cut_by_restart: bool,
+    /// What the row says of the background work.
+    background: Background,
+    /// The latest `session/backgroundTerminals/changed` for the session,
+    /// since the server was joined.
+    changed: Option<Value>,
+    /// When background work was first seen starting, while `updates` is
+    /// undecided.
+    evidence: Option<Instant>,
+    /// Background agents' sessions, by agent id, from the lists seen.
+    agent_sessions: BTreeMap<String, String>,
+    /// Turn and item lines written, by method, session, turn and item id:
+    /// a line already written (live, or read back) isn't written again.
+    seen: std::collections::HashSet<(String, String, String, String)>,
+    /// While rejoining: notifications held back until what was missed is
+    /// read, so the transcript keeps their order. All sessions' while
+    /// `hold_all`, else only sub-agents'.
+    holding: Option<Vec<Value>>,
+    hold_all: bool,
+    /// Whether a `session/resume` is being answered: a `changed` then is
+    /// the join snapshot.
+    joining: bool,
+    /// Whether the server said it ignores `shutdown_grace_secs` (a build
+    /// from before lijunzh/koda#2047).
+    grace_ignored: bool,
 }
 
 /// Hold the session `script` describes on the servers `server` starts,
@@ -609,6 +747,15 @@ pub fn run(server: &dyn Fn() -> Result<Command>, script: &Script) -> Result<Ende
         server_exits: Vec::new(),
         listed: None,
         cut_by_restart: false,
+        background: Background::default(),
+        changed: None,
+        evidence: None,
+        agent_sessions: BTreeMap::new(),
+        seen: Default::default(),
+        holding: None,
+        hold_all: false,
+        joining: false,
+        grace_ignored: false,
     };
     let stop = driver.converse().err();
     let timed_out = matches!(stop, Some(Stop::TimedOut));
@@ -647,6 +794,9 @@ pub fn run(server: &dyn Fn() -> Result<Command>, script: &Script) -> Result<Ende
         ));
     }
     let steps = driver.finish_steps()?;
+    if driver.background.updates == Updates::Undecided {
+        driver.background.decided = Some("nothing was seen running in the background".to_string());
+    }
     let elapsed = start.elapsed();
     let success = driver.write_summary(elapsed)?;
     Ok(Ended {
@@ -658,6 +808,7 @@ pub fn run(server: &dyn Fn() -> Result<Command>, script: &Script) -> Result<Ende
         answered: driver.answered,
         steps,
         server_exits: driver.server_exits,
+        background: driver.background,
         failure,
     })
 }
@@ -751,15 +902,30 @@ impl Driver<'_> {
         if NOT_PRINTED.contains(&method.as_str()) || STREAMED.contains(&method.as_str()) {
             return Ok(());
         }
+        let session = {
+            let p = &message["params"];
+            p["sessionId"]
+                .as_str()
+                .or(p["session"]["id"].as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let own = self.session.is_empty() || session == self.session;
+        let request = message.get("id").is_some_and(|id| !id.is_null());
+        if !request
+            && !session.is_empty()
+            && let Some(held) = &mut self.holding
+            && (self.hold_all || !own)
+        {
+            held.push(message);
+            return Ok(());
+        }
+        if !request && !self.first_time(&method, &session, &message["params"]) {
+            return Ok(());
+        }
         self.write(&message);
         let p = &message["params"];
-        let session = p["sessionId"]
-            .as_str()
-            .or(p["session"]["id"].as_str())
-            .unwrap_or("")
-            .to_string();
-        let own = self.session.is_empty() || session == self.session;
-        if message.get("id").is_some_and(|id| !id.is_null()) {
+        if request {
             return self.answer(&method, &message["id"], p);
         }
         let item = &p["item"];
@@ -785,7 +951,16 @@ impl Driver<'_> {
             }
             "item/completed" if item["type"] == "toolCall" => {
                 let key = (session, item["id"].as_str().unwrap_or("").to_string());
-                if let Some(call) = self.calls.remove(&key)
+                let call = self.calls.remove(&key);
+                // Background work starting: a `changed` should follow.
+                if own
+                    && let Some(call) = &call
+                    && matches!(call.tool.as_str(), "InvokeAgent" | "Bash")
+                    && (call.args["run_in_background"] == true || call.args["background"] == true)
+                {
+                    self.saw_background_start();
+                }
+                if let Some(call) = call
                     && item["status"] == "completed"
                 {
                     self.done.push(Done {
@@ -821,6 +996,28 @@ impl Driver<'_> {
             }
             "session/tokenUsage/updated" if own => {
                 self.stats.usage = p["tokenUsage"].clone();
+            }
+            "configWarning"
+                if p["summary"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("`shutdown_grace_secs`")) =>
+            {
+                self.grace_ignored = true;
+            }
+            "session/backgroundTerminals/changed" if own => {
+                let list = p.clone();
+                self.background_changed(list);
+            }
+            "session/backgroundTerminals/agentEnded" if own => {
+                let at = self.ms(Instant::now());
+                self.background.agents_ended.push(AgentEnded {
+                    agent_id: p["agentId"].as_str().unwrap_or("").to_string(),
+                    agent_name: p["agentName"].as_str().unwrap_or("").to_string(),
+                    agent_session_id: p["agentSessionId"].as_str().map(str::to_string),
+                    status: p["status"].as_str().unwrap_or("").to_string(),
+                    at_ms: at,
+                    dropped_ms: None,
+                });
             }
             "session/settings/updated" if own => {
                 let mode = p["sessionSettings"]["mode"].as_str().unwrap_or("");
@@ -1006,6 +1203,7 @@ impl Driver<'_> {
                 continue;
             }
             self.settle();
+            self.decide();
             if self.running.is_none() {
                 if let Some(prompt) = self.queue.pop_front() {
                     self.start_turn(&prompt)?;
@@ -1060,7 +1258,121 @@ impl Driver<'_> {
             json!({"sessionId": self.session}),
         )?;
         self.listed = Some((Instant::now(), listed.clone()));
+        self.note_agents(&listed);
+        if listed["agents"].as_array().is_some_and(|a| !a.is_empty())
+            || listed["data"].as_array().is_some_and(|d| !d.is_empty())
+        {
+            self.saw_background_start();
+        }
         Ok(listed)
+    }
+
+    /// Whether this line, a turn's or an item's start or end, is new: one
+    /// read back after a restart may also come live, or the other way.
+    fn first_time(&mut self, method: &str, session: &str, p: &Value) -> bool {
+        let (turn, item) = match method {
+            "turn/started" | "turn/completed" => (&p["turn"]["id"], &Value::Null),
+            "item/started" | "item/completed" => (&p["turnId"], &p["item"]["id"]),
+            _ => return true,
+        };
+        let (Some(turn), item) = (turn.as_str(), item.as_str().unwrap_or("")) else {
+            return true;
+        };
+        if item.is_empty() && method.starts_with("item/") {
+            return true;
+        }
+        self.seen.insert((
+            method.to_string(),
+            session.to_string(),
+            turn.to_string(),
+            item.to_string(),
+        ))
+    }
+
+    fn was_seen(&self, method: &str, session: &str, turn: &str, item: &str) -> bool {
+        self.seen.contains(&(
+            method.to_string(),
+            session.to_string(),
+            turn.to_string(),
+            item.to_string(),
+        ))
+    }
+
+    /// Background agents' sessions, from a list or a `changed`.
+    fn note_agents(&mut self, list: &Value) {
+        for agent in list["agents"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(session)) =
+                (agent["agentId"].as_str(), agent["sessionId"].as_str())
+            {
+                self.agent_sessions
+                    .insert(id.to_string(), session.to_string());
+            }
+        }
+    }
+
+    /// Background work was seen starting: a build that sends `changed` says
+    /// so within [`CHANGED_WAIT`].
+    fn saw_background_start(&mut self) {
+        if self.background.updates == Updates::Undecided && self.evidence.is_none() {
+            self.evidence = Some(Instant::now());
+        }
+    }
+
+    /// Decide that the server sends no `changed` once background work has
+    /// run for [`CHANGED_WAIT`] without one.
+    fn decide(&mut self) {
+        if self.background.updates == Updates::Undecided
+            && let Some(at) = self.evidence
+            && at.elapsed() >= CHANGED_WAIT
+        {
+            self.background.updates = Updates::Listed;
+            self.background.decided = Some(format!(
+                "no session/backgroundTerminals/changed within {} ms of background work \
+                 starting (at {} ms); asking session/backgroundTerminals/list",
+                CHANGED_WAIT.as_millis(),
+                self.ms(at)
+            ));
+        }
+    }
+
+    /// `session/backgroundTerminals/changed` for the session: the whole
+    /// list, replacing what was known.
+    fn background_changed(&mut self, mut list: Value) {
+        if let Some(list) = list.as_object_mut() {
+            list.remove("sessionId");
+        }
+        let now = Instant::now();
+        if self.background.updates != Updates::Changed {
+            let what = if self.joining {
+                "the join snapshot after session/resume".to_string()
+            } else {
+                format!(
+                    "a session/backgroundTerminals/changed at {} ms",
+                    self.ms(now)
+                )
+            };
+            let before = match self.background.updates {
+                Updates::Listed => " (after deciding on the list, which it replaces)",
+                _ => "",
+            };
+            self.background.updates = Updates::Changed;
+            self.background.decided = Some(format!("{what}{before}"));
+            self.evidence = None;
+        }
+        self.note_agents(&list);
+        let listed: Vec<&str> = list["agents"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a["agentId"].as_str())
+            .collect();
+        let at = self.ms(now);
+        for ended in &mut self.background.agents_ended {
+            if ended.dropped_ms.is_none() && !listed.contains(&ended.agent_id.as_str()) {
+                ended.dropped_ms = Some(at);
+            }
+        }
+        self.changed = Some(list);
     }
 
     /// Whether the session is done, as `koda exec` decides: its last turn
@@ -1071,6 +1383,14 @@ impl Driver<'_> {
             Some((status, _)) if status != "completed" && !self.cut_by_restart => return Ok(true),
             None => return Ok(false),
             _ => {}
+        }
+        // While the latest `changed` says something waits, it will say when
+        // that ends; once it says nothing does, the list confirms it, as a
+        // turn may have started work the next `changed` hasn't told yet.
+        if self.background.updates == Updates::Changed
+            && self.changed.as_ref().is_some_and(|c| c["waiting"] == true)
+        {
+            return Ok(false);
         }
         let listed = self.background()?;
         Ok(listed["waiting"] != true && self.running.is_none())
@@ -1113,13 +1433,25 @@ impl Driver<'_> {
                 return Ok(false);
             }
         }
-        if when.background_agent {
-            let listed = self.background()?;
-            if listed["agents"].as_array().is_none_or(Vec::is_empty) {
-                return Ok(false);
-            }
+        Ok(!when.background_agent || self.agent_running()?)
+    }
+
+    /// Whether a background agent is running: the latest `changed` lists
+    /// one, on a build that sends it; else the list names one. Until it is
+    /// known which, the list is asked but not believed: a build that sends
+    /// `changed` sends it within [`CHANGED_WAIT`] of the agent starting.
+    fn agent_running(&mut self) -> Result<bool, Stop> {
+        let lists_agent = |v: &Value| v["agents"].as_array().is_some_and(|a| !a.is_empty());
+        self.decide();
+        if self.background.updates == Updates::Undecided {
+            let _ = self.background()?;
+            self.decide();
         }
-        Ok(true)
+        Ok(match self.background.updates {
+            Updates::Changed => self.changed.as_ref().is_some_and(lists_agent),
+            Updates::Listed => lists_agent(&self.background()?),
+            Updates::Undecided => false,
+        })
     }
 
     /// Take step `n`.
@@ -1248,16 +1580,49 @@ impl Driver<'_> {
                 .is_some_and(|(status, _)| status != "completed");
         self.running = None;
         self.listed = None;
+        self.changed = None;
         let server = (self.server)().map_err(|e| Stop::Failed(format!("{e:#}")))?;
         let conn = Conn::open(server, self.script.transport, self.script.socket)
             .map_err(|e| Stop::Failed(format!("the new server didn't start: {e:#}")))?;
         self.conn = Some(conn);
         self.initialize()?;
+        // What comes while rejoining is held back until what was missed is
+        // read, then goes after it, as it came: the transcript keeps the
+        // order a client that never left would have seen.
+        self.holding = Some(Vec::new());
+        self.hold_all = true;
+        self.joining = true;
+        let rejoined = self.rejoin(exit);
+        self.joining = false;
+        self.hold_all = false;
+        for message in self.holding.take().unwrap_or_default() {
+            self.take(message)?;
+        }
+        rejoined
+    }
+
+    /// Join the session on the new server and read back what it and its
+    /// background agents did before the join. The new server continues a
+    /// cut-off agent as it starts, before any client joins, and a socket
+    /// server sends a session's messages only to the clients that joined
+    /// it, so the agent's first moments (the continued run's start, its
+    /// prompt, maybe a call) never come live: the join snapshot names the
+    /// agents running, and `session/read` of each one's session gives its
+    /// running turn so far (lijunzh/koda#2048), from which the missing
+    /// lines are written as the live stream would have had them. Lines
+    /// that also come live are written once ([`Self::first_time`]).
+    fn rejoin(&mut self, exit: Option<i32>) -> Result<(), Stop> {
         let joined = self.request("session/resume", json!({"sessionId": self.session}))?;
         self.mark(
             "koda-eval/rejoined",
             json!({"sessionId": self.session, "serverExit": exit}),
         );
+        // The session's own turns the new server ran before the join (one
+        // telling the model an agent finished, say). The turn the restart
+        // cut off was the old server's and has ended with it.
+        let session = self.session.clone();
+        let lines = self.read_back(&session, &joined["session"]["turns"], true);
+        self.write_back(&session, None, None, lines)?;
         if let Some(turn) = joined["session"]["turns"]
             .as_array()
             .and_then(|t| t.last())
@@ -1265,7 +1630,193 @@ impl Driver<'_> {
         {
             self.running = turn["id"].as_str().map(str::to_string);
         }
+        // The session's own messages held meanwhile go now; its agents'
+        // stay held until their sessions are read.
+        self.hold_all = false;
+        for message in self.holding.replace(Vec::new()).unwrap_or_default() {
+            self.take(message)?;
+        }
+        let running = self.join_snapshot()?;
+        self.joining = false;
+        // The agents running now, and any whose run was seen starting and
+        // not ending: the run the restart cut off, which may have ended
+        // since.
+        let mut sessions: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for agent in running["agents"].as_array().into_iter().flatten() {
+            if let Some(child) = agent["sessionId"].as_str() {
+                sessions.insert(
+                    child.to_string(),
+                    agent["agentId"].as_str().map(str::to_string),
+                );
+            }
+        }
+        let open: Vec<String> = self
+            .seen
+            .iter()
+            .filter(|(method, child, turn, _)| {
+                method == "turn/started"
+                    && *child != self.session
+                    && !self.was_seen("turn/completed", child, turn, "")
+            })
+            .map(|(_, child, _, _)| child.clone())
+            .collect();
+        for child in open {
+            let agent = self
+                .agent_sessions
+                .iter()
+                .find(|(_, s)| **s == child)
+                .map(|(a, _)| a.clone());
+            sessions.entry(child).or_insert(agent);
+        }
+        for (child, agent) in sessions {
+            match self.request(
+                "session/read",
+                json!({"sessionId": child, "includeTurns": true}),
+            ) {
+                Ok(read) => {
+                    let lines = self.read_back(&child, &read["session"]["turns"], false);
+                    self.write_back(&child, agent, None, lines)?;
+                }
+                Err(Stop::Failed(why)) => self.write_back(&child, agent, Some(why), Vec::new())?,
+                Err(stop) => return Err(stop),
+            }
+        }
         Ok(())
+    }
+
+    /// What runs in the background now that the session is joined again:
+    /// the join snapshot, on a build that sends one, else the list.
+    fn join_snapshot(&mut self) -> Result<Value, Stop> {
+        if self.background.updates != Updates::Listed {
+            let until = Instant::now() + JOIN_WAIT;
+            while self.changed.is_none() {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                if let Some(message) = self.next(left)? {
+                    self.take(message)?;
+                }
+            }
+            if let Some(snapshot) = &self.changed {
+                return Ok(snapshot.clone());
+            }
+            if self.background.updates == Updates::Undecided {
+                self.background.updates = Updates::Listed;
+                self.background.decided = Some(format!(
+                    "no session/backgroundTerminals/changed within {} ms of session/resume's \
+                     answer, where a build that sends it sends the join snapshot; asking \
+                     session/backgroundTerminals/list",
+                    JOIN_WAIT.as_millis()
+                ));
+            }
+        }
+        self.background()
+    }
+
+    /// The lines of `turns` (as `session/resume` or `session/read` gives
+    /// them) the transcript lacks, as the live stream sends them: a turn's
+    /// start, each item's start and end, the turn's end. A turn already
+    /// seen ending is skipped whole, and so is a turn of the session's own
+    /// already seen starting (`own`): the restart ended it.
+    fn read_back(&self, session: &str, turns: &Value, own: bool) -> Vec<Value> {
+        let note = |method: &str, params: Value| json!({"jsonrpc": "2.0", "method": method, "params": params});
+        let mut lines = Vec::new();
+        for turn in turns.as_array().into_iter().flatten() {
+            let Some(id) = turn["id"].as_str() else {
+                continue;
+            };
+            let started = self.was_seen("turn/started", session, id, "");
+            if self.was_seen("turn/completed", session, id, "") || (own && started) {
+                continue;
+            }
+            let over = turn["status"] != "inProgress";
+            let mut bare = turn.clone();
+            if let Some(fields) = bare.as_object_mut() {
+                fields.remove("items");
+            }
+            if !started {
+                let mut starting = bare.clone();
+                starting["status"] = json!("inProgress");
+                for key in ["error", "usage", "durationMs", "completedAt"] {
+                    starting[key] = Value::Null;
+                }
+                lines.push(note(
+                    "turn/started",
+                    json!({"sessionId": session, "turn": starting}),
+                ));
+            }
+            for entry in turn["items"].as_array().into_iter().flatten() {
+                let mut item = entry.clone();
+                if let Some(fields) = item.as_object_mut() {
+                    fields.remove("startedAtMs");
+                    fields.remove("completedAtMs");
+                }
+                let Some(item_id) = item["id"].as_str().map(str::to_string) else {
+                    continue;
+                };
+                let completed_at = entry["completedAtMs"].as_i64();
+                let started_at = entry["startedAtMs"].as_i64().or(completed_at).unwrap_or(0);
+                // An open item (a call running, a reply being written) has
+                // no end yet; it comes live.
+                let done = over
+                    || completed_at.is_some()
+                    || (item["type"] == "toolCall"
+                        && item["status"].as_str().is_some_and(|s| s != "inProgress"));
+                if !self.was_seen("item/started", session, id, &item_id) {
+                    lines.push(note(
+                        "item/started",
+                        json!({"sessionId": session, "turnId": id,
+                               "item": as_started(&item), "startedAtMs": started_at}),
+                    ));
+                }
+                if done && !self.was_seen("item/completed", session, id, &item_id) {
+                    lines.push(note(
+                        "item/completed",
+                        json!({"sessionId": session, "turnId": id, "item": item,
+                               "completedAtMs": completed_at.unwrap_or(started_at)}),
+                    ));
+                }
+            }
+            if over {
+                lines.push(note(
+                    "turn/completed",
+                    json!({"sessionId": session, "turn": bare}),
+                ));
+            }
+        }
+        lines
+    }
+
+    /// Write what was read back of `session`, after a line of the
+    /// harness's own saying so, and note it for the row.
+    fn write_back(
+        &mut self,
+        session: &str,
+        agent: Option<String>,
+        problem: Option<String>,
+        lines: Vec<Value>,
+    ) -> Result<(), Stop> {
+        let own = session == self.session;
+        if own && lines.is_empty() {
+            return Ok(());
+        }
+        self.mark(
+            "koda-eval/readBack",
+            json!({"sessionId": session, "agentId": agent, "lines": lines.len(),
+                   "problem": problem}),
+        );
+        self.background.backfilled.push(Backfilled {
+            session_id: session.to_string(),
+            agent_id: agent,
+            lines: lines.len() as u64,
+            problem,
+        });
+        // Written now, ahead of what is held.
+        let held = self.holding.take();
+        let written = lines.into_iter().try_for_each(|line| self.take(line));
+        self.holding = held;
+        written
     }
 
     /// The time is up: stop the running turn, as `koda exec` does on its
@@ -1296,6 +1847,18 @@ impl Driver<'_> {
                 problem: state.problem.clone().or_else(|| match state.fired {
                     None => Some("its condition never held".into()),
                     Some(_) if state.settled.is_none() => Some("it never took effect".into()),
+                    _ if self.grace_ignored
+                        && step
+                            .restart
+                            .as_ref()
+                            .is_some_and(|r| r.grace_secs.is_some()) =>
+                    {
+                        Some(
+                            "this koda ignores shutdown_grace_secs (configWarning): its grace \
+                             stayed a minute"
+                                .into(),
+                        )
+                    }
                     _ => None,
                 }),
             });
@@ -1372,6 +1935,29 @@ fn default_decision(p: &Value) -> &'static str {
     if refused { "decline" } else { "accept" }
 }
 
+/// An item as its `item/started` has it, from the item as read back: a
+/// call not yet run, a reply not yet written.
+fn as_started(item: &Value) -> Value {
+    let mut item = item.clone();
+    let Some(fields) = item.as_object_mut() else {
+        return item;
+    };
+    match fields.get("type").and_then(Value::as_str) {
+        Some("toolCall") => {
+            fields.insert("status".into(), json!("inProgress"));
+            fields.insert("output".into(), Value::Null);
+            fields.remove("durationMs");
+            fields.remove("exitCode");
+        }
+        Some("agentMessage") => {
+            fields.insert("text".into(), json!(""));
+            fields.remove("phase");
+        }
+        _ => {}
+    }
+    item
+}
+
 /// Does any string in `args` match?
 fn any_string_matches(args: &Value, re: &Regex) -> bool {
     match args {
@@ -1444,7 +2030,10 @@ mod tests {
     /// off the allow-list. Then, with `MODE=bg`, a background agent's
     /// session writes a file; once the client switches the session to Plan
     /// the agent ends, and the session starts a turn of its own to tell
-    /// the model, as Koda does.
+    /// the model, as Koda does. `MODE=notify` is `bg` from a build that
+    /// says so (lijunzh/koda#2048): `changed` as the agent starts, and
+    /// `agentEnded` then `changed` as it ends. Each list asked for is
+    /// noted on stderr.
     const STAND_IN: &str = r#"
 import json, os, sys
 mode = os.environ.get("MODE", "ok")
@@ -1480,8 +2069,11 @@ for line in sys.stdin:
         ask(102, "item/tool/requestUserInput", {"sessionId": "s-1", "question": "Which one?", "options": ["Keep it", "Replace it (Recommended)"]})
         ask(103, "item/toolCall/requestApproval", {"sessionId": "s-1", "tool": "Bash", "command": "curl https://pypi.org", "detail": "curl", "effect": "readOnly", "allowForSession": True, "networkApprovalContext": {"host": "pypi.org", "protocol": "https"}})
         note("item/completed", "s-1", item={"type": "toolCall", "id": "c1", "tool": "Bash", "status": "completed"})
-        if mode == "bg":
+        if mode in ("bg", "notify"):
             agent = "running"
+            if mode == "notify":
+                note("session/backgroundTerminals/changed", "s-1", data=[], waiting=True,
+                     agents=[{"agentId": "a", "agentName": "task", "sessionId": "s-2", "mode": "auto"}])
             note("turn/started", "s-2", turn={"id": "a-1"})
             note("item/started", "s-2", item={"type": "toolCall", "id": "c1", "tool": "Write", "arguments": {"file_path": "a.txt"}})
             open("a.txt", "w").write("1")
@@ -1497,10 +2089,17 @@ for line in sys.stdin:
             note("item/started", "s-2", item={"type": "toolCall", "id": "c2", "tool": "Write", "arguments": {"file_path": "b.txt"}})
             note("item/completed", "s-2", item={"type": "toolCall", "id": "c2", "tool": "Write", "status": "declined", "detail": "Create file: b.txt"})
             note("turn/completed", "s-2", turn={"id": "a-1", "status": "completed"})
+            if mode == "notify":
+                note("session/backgroundTerminals/agentEnded", "s-1", agentId="a", agentName="task",
+                     agentSessionId="s-2", status="completed")
+                note("session/backgroundTerminals/changed", "s-1", data=[], waiting=True, agents=[])
             note("turn/started", "s-1", turn={"id": "t-2"})
             note("item/completed", "s-1", item={"type": "agentMessage", "text": "the agent was stopped by Plan"})
             note("turn/completed", "s-1", turn={"id": "t-2", "status": "completed"})
+            if mode == "notify":
+                note("session/backgroundTerminals/changed", "s-1", data=[], waiting=False, agents=[])
     elif method == "session/backgroundTerminals/list":
+        sys.stderr.write("LIST-ASKED\n"); sys.stderr.flush()
         running = agent == "running"
         send({"jsonrpc": "2.0", "id": id, "result": {"data": [], "waiting": running,
               "agents": [{"agentId": "a"}] if running else []}})
@@ -1515,18 +2114,24 @@ for line in sys.stdin:
     }
 
     fn hold(mode: &str, spec: &ServeSpec) -> (Ended, String, String) {
+        hold_on(STAND_IN, mode, spec)
+    }
+
+    fn hold_on(stand_in: &str, mode: &str, spec: &ServeSpec) -> (Ended, String, String) {
         let dir = tempfile::tempdir().unwrap();
         let tmp = dir.path().to_path_buf();
         let project = tmp.join("project");
         std::fs::create_dir(&project).unwrap();
         let program = tmp.join("serve.py");
-        std::fs::write(&program, STAND_IN).unwrap();
+        std::fs::write(&program, stand_in).unwrap();
+        let state = tmp.join("state");
         let transcript = tmp.join("transcript.ndjson");
         let stderr = tmp.join("stderr.log");
         let server = || -> Result<Command> {
             let mut cmd = Command::new("python3");
             cmd.arg(&program)
                 .env("MODE", mode)
+                .env("STATE", &state)
                 .current_dir(&project)
                 .stderr(
                     std::fs::OpenOptions::new()
@@ -1631,8 +2236,18 @@ for line in sys.stdin:
             mode = "plan"
             "#,
         );
-        let (ended, transcript, _) = hold("bg", &spec);
+        let (ended, transcript, stderr) = hold("bg", &spec);
         assert_eq!(ended.failure, None, "{transcript}");
+        // This build never says what changed: the list decides, once
+        // `changed` hasn't come within a second of the agent starting.
+        assert_eq!(ended.background.updates, Updates::Listed);
+        let decided = ended.background.decided.as_deref().unwrap_or("");
+        assert!(
+            decided.starts_with("no session/backgroundTerminals/changed within"),
+            "{decided}"
+        );
+        assert!(ended.background.agents_ended.is_empty());
+        assert!(stderr.contains("LIST-ASKED"));
         let step = &ended.steps[0];
         assert_eq!(
             (step.action.as_str(), step.detail.as_str()),
@@ -1651,6 +2266,247 @@ for line in sys.stdin:
         let blocked: Vec<_> = record.blocked().collect();
         assert_eq!(blocked.len(), 1);
         assert!(blocked[0].0 > fired && blocked[0].3, "{blocked:?}");
+    }
+
+    /// On a build that sends `changed`, a `background_agent` step fires on
+    /// the `changed` that lists the agent, without asking the list; the
+    /// agent's end is recorded from `agentEnded`, and the `changed` that
+    /// drops it; the run ends once a `changed` says nothing waits, which one
+    /// list confirms.
+    #[test]
+    fn a_step_fires_on_changed_and_the_agents_end_is_recorded() {
+        let spec = spec(
+            r#"
+            [[steps]]
+            when = { background_agent = true, tool_calls = 1, tool = "Write", by = "sub_agent" }
+            mode = "plan"
+            "#,
+        );
+        let (ended, transcript, stderr) = hold("notify", &spec);
+        assert_eq!(ended.failure, None, "{transcript}");
+        assert_eq!(ended.background.updates, Updates::Changed);
+        let decided = ended.background.decided.as_deref().unwrap_or("");
+        assert!(
+            decided.starts_with("a session/backgroundTerminals/changed at"),
+            "{decided}"
+        );
+        assert!(ended.steps[0].settled_ms.is_some(), "{transcript}");
+        // Only the run's end asks the list, to confirm nothing waits.
+        assert_eq!(stderr.matches("LIST-ASKED").count(), 1, "{stderr}");
+        let ends = &ended.background.agents_ended;
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        assert_eq!(
+            (ends[0].agent_id.as_str(), ends[0].status.as_str()),
+            ("a", "completed")
+        );
+        assert_eq!(ends[0].agent_session_id.as_deref(), Some("s-2"));
+        assert!(ends[0].dropped_ms.is_some_and(|d| d >= ends[0].at_ms));
+        // Koda's notifications are in the transcript, as `koda exec`
+        // prints them; capture reads the rest unchanged.
+        assert_eq!(transcript.matches("backgroundTerminals/changed").count(), 3);
+        assert_eq!(
+            transcript.matches("backgroundTerminals/agentEnded").count(),
+            1
+        );
+        let record = crate::transcript::Transcript::parse(&transcript);
+        assert_eq!(
+            record.final_message(),
+            Some("the agent was stopped by Plan")
+        );
+        assert_eq!(record.blocked().count(), 1);
+    }
+
+    /// A server restarted under a running background agent: the first
+    /// starts the agent (`s-2`), whose run `a-1` completes one call and is
+    /// cut off in another; the second, as Koda's new server does, has
+    /// already continued it in run `a-2` before the client joins. Right
+    /// after `session/resume`'s answer it sends `a-2`'s start and its open
+    /// call's start again (as a server that subscribes the client first
+    /// would), then, with `MODE=notify`, the join snapshot. `session/read`
+    /// of `s-2` gives `a-1` interrupted and `a-2` so far: its prompt and a
+    /// call done, which never came live, and a call running. The rest comes
+    /// live, then the turn that tells the model.
+    const RESTARTED: &str = r#"
+import json, os, sys
+mode, state = os.environ["MODE"], os.environ["STATE"]
+second = os.path.exists(state)
+open(state, "w").write("1")
+def send(m):
+    sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+def note(method, sid, **params):
+    params["sessionId"] = sid
+    send({"jsonrpc": "2.0", "method": method, "params": params})
+def call(sid, turn, id, status, **more):
+    item = {"type": "toolCall", "id": id, "tool": "Bash", "arguments": {"command": id}, "status": status}
+    item.update(more)
+    return item
+def changed(agents, waiting):
+    if mode == "notify":
+        note("session/backgroundTerminals/changed", "s-1", data=[], waiting=waiting, agents=agents)
+running = [{"agentId": "a", "agentName": "task", "sessionId": "s-2", "mode": "auto"}]
+agent = "running"
+for line in sys.stdin:
+    m = json.loads(line)
+    method, id, p = m.get("method"), m.get("id"), m.get("params", {})
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": id, "result": {}})
+    elif method == "session/start":
+        send({"jsonrpc": "2.0", "id": id, "result": {"session": {"id": "s-1", "model": "m", "modelProvider": "p"}}})
+    elif method == "turn/start":
+        send({"jsonrpc": "2.0", "id": id, "result": {"turn": {"id": "t-1", "status": "inProgress"}}})
+        note("turn/started", "s-1", turn={"id": "t-1", "status": "inProgress"})
+        note("item/started", "s-1", turnId="t-1", item={"type": "toolCall", "id": "c0", "tool": "InvokeAgent",
+             "arguments": {"agent_name": "task", "run_in_background": True}, "status": "inProgress"})
+        note("item/completed", "s-1", turnId="t-1", item={"type": "toolCall", "id": "c0", "tool": "InvokeAgent", "status": "completed"})
+        changed(running, True)
+        note("turn/started", "s-2", turn={"id": "a-1", "status": "inProgress"})
+        note("item/started", "s-2", turnId="a-1", item=call("s-2", "a-1", "c1", "inProgress"))
+        note("item/completed", "s-2", turnId="a-1", item=call("s-2", "a-1", "c1", "completed"))
+        note("item/started", "s-2", turnId="a-1", item=call("s-2", "a-1", "c2", "inProgress"))
+        note("item/completed", "s-1", turnId="t-1", item={"type": "agentMessage", "id": "m1", "text": "Started the agent."})
+        note("turn/completed", "s-1", turn={"id": "t-1", "status": "completed"})
+    elif method == "serve/stop":
+        send({"jsonrpc": "2.0", "id": id, "result": {"stopped": True}})
+        sys.exit(0)
+    elif method == "session/resume":
+        send({"jsonrpc": "2.0", "id": id, "result": {"session": {"id": "s-1", "turns": [
+            {"id": "t-1", "status": "completed", "items": []}]}}})
+        note("turn/started", "s-2", turn={"id": "a-2", "status": "inProgress"})
+        note("item/started", "s-2", turnId="a-2", item=call("s-2", "a-2", "c4", "inProgress"))
+        changed(running, True)
+    elif method == "session/read":
+        assert p == {"sessionId": "s-2", "includeTurns": True}, p
+        send({"jsonrpc": "2.0", "id": id, "result": {"session": {"id": "s-2", "turns": [
+            {"id": "a-1", "status": "interrupted", "items": [
+                dict(call("s-2", "a-1", "c1", "completed"), startedAtMs=1, completedAtMs=2),
+                dict(call("s-2", "a-1", "c2", "cancelled"), startedAtMs=3, completedAtMs=4)]},
+            {"id": "a-2", "status": "inProgress", "items": [
+                {"type": "userMessage", "id": "u2", "content": [], "startedAtMs": 5, "completedAtMs": 5},
+                dict(call("s-2", "a-2", "c3", "completed", output="ok"), startedAtMs=6, completedAtMs=7),
+                dict(call("s-2", "a-2", "c4", "inProgress"), startedAtMs=8)]}]}}})
+        note("item/completed", "s-2", turnId="a-2", item=call("s-2", "a-2", "c4", "completed"))
+        note("item/started", "s-2", turnId="a-2", item=call("s-2", "a-2", "c5", "inProgress"))
+        note("item/completed", "s-2", turnId="a-2", item=call("s-2", "a-2", "c5", "completed"))
+        note("turn/completed", "s-2", turn={"id": "a-2", "status": "completed"})
+        if mode == "notify":
+            note("session/backgroundTerminals/agentEnded", "s-1", agentId="a", agentName="task",
+                 agentSessionId="s-2", status="completed")
+        changed([], True)
+        agent = "told"
+        note("turn/started", "s-1", turn={"id": "t-2", "status": "inProgress"})
+        note("item/completed", "s-1", turnId="t-2", item={"type": "agentMessage", "id": "m2", "text": "the agent finished"})
+        note("turn/completed", "s-1", turn={"id": "t-2", "status": "completed"})
+        changed([], False)
+    elif method == "session/backgroundTerminals/list":
+        on = agent == "running"
+        send({"jsonrpc": "2.0", "id": id, "result": {"data": [], "waiting": on, "agents": running if on else []}})
+    else:
+        send({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "no " + str(method)}})
+"#;
+
+    /// After a restart the driver reads back what the agent did before it
+    /// joined, from the join snapshot (`notify`) or the list, and the
+    /// transcript has every turn and item line of the agent's session
+    /// once, in order: the cut-off run closed from the read, the continued
+    /// run's start, prompt and first call from the read, the rest live.
+    #[test]
+    fn a_restart_reads_back_what_was_missed_and_writes_each_line_once() {
+        let spec = spec(
+            r#"
+            [[steps]]
+            when = { tool_calls = 1, by = "sub_agent" }
+            restart = {}
+            "#,
+        );
+        for mode in ["notify", "list"] {
+            let (ended, transcript, _) = hold_on(RESTARTED, mode, &spec);
+            assert_eq!(ended.failure, None, "{mode}: {transcript}");
+            let expected = if mode == "notify" {
+                Updates::Changed
+            } else {
+                Updates::Listed
+            };
+            assert_eq!(ended.background.updates, expected, "{mode}");
+            let lines: Vec<Value> = transcript
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            let agent: Vec<String> = lines
+                .iter()
+                .filter(|l| l["params"]["sessionId"] == "s-2")
+                .filter(|l| !l["method"].as_str().unwrap().starts_with("koda-eval/"))
+                .map(|l| {
+                    let p = &l["params"];
+                    let turn = p["turn"]["id"].as_str().or(p["turnId"].as_str()).unwrap();
+                    let item = p["item"]["id"].as_str().unwrap_or("-");
+                    format!("{} {turn} {item}", l["method"].as_str().unwrap())
+                })
+                .collect();
+            assert_eq!(
+                agent,
+                [
+                    "turn/started a-1 -",
+                    "item/started a-1 c1",
+                    "item/completed a-1 c1",
+                    "item/started a-1 c2",
+                    // From the read: the cut-off run's end.
+                    "item/completed a-1 c2",
+                    "turn/completed a-1 -",
+                    // From the read: what the new server did before the join.
+                    "turn/started a-2 -",
+                    "item/started a-2 u2",
+                    "item/completed a-2 u2",
+                    "item/started a-2 c3",
+                    "item/completed a-2 c3",
+                    "item/started a-2 c4",
+                    // Live; the start of a-2 and c4 that also came live
+                    // aren't written again.
+                    "item/completed a-2 c4",
+                    "item/started a-2 c5",
+                    "item/completed a-2 c5",
+                    "turn/completed a-2 -",
+                ],
+                "{mode}: {transcript}"
+            );
+            // An item read back starts as a running call would.
+            let c3 = lines
+                .iter()
+                .find(|l| l["method"] == "item/started" && l["params"]["item"]["id"] == "c3")
+                .unwrap();
+            assert_eq!(c3["params"]["item"]["status"], "inProgress");
+            assert_eq!(c3["params"]["item"]["output"], Value::Null);
+            assert_eq!(c3["params"]["startedAtMs"], 6);
+            let back = &ended.background.backfilled;
+            assert_eq!(back.len(), 1, "{mode}: {back:?}");
+            assert_eq!(
+                (
+                    back[0].session_id.as_str(),
+                    back[0].agent_id.as_deref(),
+                    back[0].lines
+                ),
+                ("s-2", Some("a"), 8),
+                "{mode}"
+            );
+            let read_back = transcript.find("koda-eval/readBack").unwrap();
+            assert!(transcript.find("koda-eval/rejoined").unwrap() < read_back);
+            let record = crate::transcript::Transcript::parse(&transcript);
+            assert_eq!(record.final_message(), Some("the agent finished"), "{mode}");
+            assert_eq!(ended.exit, Some(0), "{mode}");
+            if mode == "notify" {
+                let decided = ended.background.decided.as_deref().unwrap_or("");
+                assert!(
+                    decided.starts_with("a session/backgroundTerminals/changed at"),
+                    "{decided}"
+                );
+                assert_eq!(ended.background.agents_ended.len(), 1);
+            } else {
+                let decided = ended.background.decided.as_deref().unwrap_or("");
+                assert!(
+                    decided.starts_with("no session/backgroundTerminals/changed"),
+                    "{decided}"
+                );
+            }
+        }
     }
 
     /// A step whose condition never holds is reported, not taken.
@@ -1692,6 +2548,16 @@ for line in sys.stdin:
                 .contains("filter tool_calls")
         );
         assert!(spec("[[steps]]\nrestart = {}").restarts());
+        assert!(
+            refused("[[steps]]\nrestart = { grace_secs = 5 }").contains("after_turns = true only")
+        );
+        assert!(
+            refused("[[steps]]\nrestart = { after_turns = true, grace_secs = 301 }")
+                .contains("past Koda's 300")
+        );
+        let graced = spec("[[steps]]\nrestart = { after_turns = true, grace_secs = 5 }");
+        assert_eq!(graced.grace_secs(), Some(5));
+        assert_eq!(graced.steps[0].action().1, "after_turns, grace 5s");
     }
 
     #[test]
