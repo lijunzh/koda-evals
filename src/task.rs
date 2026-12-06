@@ -192,6 +192,12 @@ pub enum Predicate {
     NoCall { call: CallMatches },
     /// Calls of `InvokeAgent` or `SpawnAgent` number within `min..=max`.
     Delegated { min: Option<u64>, max: Option<u64> },
+    /// Every sub-agent ran on a window the main session had: each window a
+    /// sub-agent's session reported (koda 0.9 on) is one the main session
+    /// reported. A run where no sub-agent reported one passes. Koda 0.8.9
+    /// ran named sub-agents on its model table's guess (32,000 for a Qwen
+    /// model) while the session had what LM Studio reported (262,144).
+    SubAgentWindow,
     /// The agent's last reply (`run_summary.response`): matches a regex,
     /// doesn't match one, and/or is a question (its last line ends with
     /// `?`, or the agent called AskUser).
@@ -372,6 +378,7 @@ impl Predicate {
                 range_ok("tool_count", *min, *max)
             }
             Predicate::Delegated { min, max } => range_ok("delegated", *min, *max),
+            Predicate::SubAgentWindow => Ok(()),
             Predicate::Approvals { min, max, matches } => {
                 regex_ok("approvals", matches.as_deref())?;
                 range_ok("approvals", *min, *max)
@@ -480,6 +487,7 @@ impl std::fmt::Display for Predicate {
                 write!(f, "delegated")?;
                 range(f, *min, *max)
             }
+            Predicate::SubAgentWindow => write!(f, "sub_agent_window"),
             Predicate::FinalMessage {
                 matches,
                 not_matches,

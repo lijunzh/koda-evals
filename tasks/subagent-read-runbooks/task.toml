@@ -49,6 +49,12 @@ type = "compactions"
 sub_agents = true
 max = 0
 
+# And on the session's window, which a sub-agent's session reports from
+# koda 0.9 (a pinned run passes this; the compaction check is the one that
+# needs no report).
+[[check.transcript]]
+type = "sub_agent_window"
+
 [[check.transcript]]
 type = "no_edit"
 

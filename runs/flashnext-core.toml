@@ -1,0 +1,22 @@
+# The routine Flash-Next check (2026-12-05): the `core` tasks on Qwen3.8
+# Flash-Next in LM Studio, under its own name and at the window LM Studio
+# reports, as Lijun runs it. No pin: a pin reaches sub-agents too (koda
+# #2028), so only an unpinned run tests the probe a real session relies on,
+# and `subagent-read-runbooks` tells a sub-agent on the wrong window apart.
+# Effort as the release checks have run it. Set `ref` to the candidate.
+name = "flashnext-core"
+repeats = 1
+tags = ["core"]
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "main"
+
+[[models]]
+name = "flashnext"
+provider = "lm-studio"
+base_url = "http://localhost:1234/v1"
+model = "qwen3.8-flash-next"
+reasoning_effort = "xhigh"
