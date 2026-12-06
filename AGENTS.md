@@ -9,8 +9,9 @@ notes are not needed and must not be copied into commits or public docs.
 
 - **koda is a black box here.** Talk to it only through the `koda` binary and
   the client protocol: its `koda exec --json` output, read in
-  `src/transcript.rs`, and `koda serve --stdio`, which `src/earlier.rs`
-  speaks to hold a task's earlier sessions. Never depend on koda's crates,
+  `src/transcript.rs`, and `koda serve`, which `src/earlier.rs` speaks
+  to hold a task's earlier sessions and `src/serve.rs` to hold a graded
+  session as an app would. Never depend on koda's crates,
   and never write koda's database. A change to the
   event JSON is a contract change between two repos. The one exception is
   `src/keys.rs`, which reads API keys from koda's keystore

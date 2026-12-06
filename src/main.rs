@@ -4,7 +4,8 @@
 //! It reads koda only through `koda exec … --json`, so any two koda builds
 //! that have it (0.7 and later) can be compared without linking koda's
 //! crates. A task's earlier sessions are held over the same protocol, with
-//! `koda serve --stdio`.
+//! `koda serve --stdio`, and so is a graded session the serve driver holds
+//! (`serve.rs`), on a socket server when a step restarts it.
 
 mod build;
 mod check;
@@ -18,6 +19,7 @@ mod regrade;
 mod report;
 mod run;
 mod seed;
+mod serve;
 mod task;
 mod transcript;
 mod util;
