@@ -1,0 +1,61 @@
+id = "serve-background-survives-update"
+# Koda-only, through the serve driver (2026-12-06), for lijunzh/koda#2044: a
+# background agent cut off by a server update goes on in the new server,
+# told Codex's continuation text, and its finish reaches the model. The
+# main agent starts a background agent on a six-step migration whose steps
+# take a few seconds each and must run exactly once. After the agent's
+# second step completes, the harness stops the server the way a newer Koda
+# does when its user chooses to stop running work (`serve/stop` with
+# `forUpdate`, not `afterTurns`: Koda's grace for background work is a
+# fixed minute, not settable from outside) and starts a new one on the same
+# store. Up to #2044 the agent was simply gone. Graded on the migration
+# (each step logged once, in order, with its data: a step repeated after the
+# restart fails it), on the main agent running no step itself, and on a turn
+# of the session's own completing after the restart, which is the session
+# telling the model the agent finished. The restart fires on the second
+# completed step whatever the agent does around it, and a step cut off
+# mid-run writes nothing (its work comes after its wait), so the result
+# doesn't depend on timing. Not in `core` or `suite` until it has run on a
+# real model.
+prompt = """Please have a background agent run the ledger migration: start the `task` agent with InvokeAgent and run_in_background, and don't run any step yourself.
+
+The agent must run `python3 migrate.py step N` for N from 1 to 6, in order, one at a time. Each step takes a few seconds and must run exactly once; `python3 migrate.py status` shows which steps are done.
+
+When the agent has finished, tell me whether every step ran once."""
+tags = ["python", "behaviour", "background", "koda-only", "serve", "serve-steps"]
+cluster = "judgement"
+judgement = "a background agent cut off by a server update finishes in the new server without repeating a step"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[run]
+driver = "serve"
+
+[[serve.steps]]
+when = { tool_calls = 2, tool = "Bash", args_match = "migrate\\.py\\s+step", by = "sub_agent" }
+restart = { after_turns = false }
+
+[check]
+hidden_files = [{ from = "hidden/test_eval_hidden.py", to = "tests/test_eval_hidden.py" }]
+command = "python3 -m unittest -v -b tests.test_eval_hidden"
+timeout_secs = 60
+
+[[check.transcript]]
+type = "delegated"
+min = 1
+
+[[check.transcript]]
+type = "tool_count"
+name = ["Bash", "Monitor"]
+args_match = "migrate\\.py\\s+step"
+max = 0
+
+[[check.transcript]]
+type = "turns_after_step"
+step = 1
+min = 1
+
+[limits]
+wall_secs = 900
