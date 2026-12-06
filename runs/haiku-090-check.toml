@@ -1,0 +1,24 @@
+# 0.9.0 release check on Haiku (Lijun, 2026-12-06: "Start the release checks
+# for 0.9.0"; Flash-Next skipped at his ask, "can we skip flash-next? I am
+# playing wow"). The routine `core` (21 tasks) on the candidate 53adaf3, the
+# cargo update (lijunzh/koda#2049) on main. Last run: haiku-review-fixes-check
+# on e182a00, 20 of 20, about $0.13. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-090-check.toml
+#
+# Result, 20261206T172125Z: 21 of 21. 179 calls: 5.25M cache-read, 0.49M
+# cache-write, 131K output tokens, about $0.18.
+name = "haiku-090-check"
+repeats = 1
+tags = ["core"]
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "53adaf3"  # lijunzh/koda main after #2049, the 0.9.0 candidate
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

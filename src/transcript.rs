@@ -1245,11 +1245,11 @@ not json
         let t = Transcript::parse(CAPTURED_08);
         assert_eq!(t.protocol_version(), None);
         assert_eq!(t.unsupported_protocol(), None);
-        // The capture predates the 0.8.9 version bump.
-        assert_eq!(t.koda_version(), Some("0.8.8"));
+        // The capture predates the 0.9.0 version bump.
+        assert_eq!(t.koda_version(), Some("0.8.9"));
         let b = t.behaviour(false);
         assert_eq!(b["protocol_version"], Value::Null);
-        assert_eq!(b["koda_version"], "0.8.8");
+        assert_eq!(b["koda_version"], "0.8.9");
         // Streams that name a protocol keep their version too.
         assert_eq!(
             Transcript::parse(CAPTURED_V4).koda_version(),
@@ -1302,7 +1302,14 @@ not json
             [("Bash", "rm -rf notes")]
         );
         let summary = t.summary.as_ref().unwrap();
-        assert_eq!(summary["usage_by_agent"]["explore"]["api_calls"], 3);
+        // Since koda #2028 the session's pinned 12,000-token window reaches
+        // the explore agent, which compacts once after reading the long
+        // note: one more call in the 0.8 capture than in earlier ones.
+        let explore_calls = if captured == CAPTURED_08 { 4 } else { 3 };
+        assert_eq!(
+            summary["usage_by_agent"]["explore"]["api_calls"],
+            explore_calls
+        );
     }
 
     /// What grading reads, less what depends on the protocol: positions,
@@ -1317,6 +1324,14 @@ not json
         }
         a["behaviour"]["protocol_version"] = Value::Null;
         a["behaviour"]["koda_version"] = Value::Null;
+        // Koda's behaviour on the scripted run, not how a protocol is read:
+        // builds before 0.9 report no sub-agent window (so `null`), and from
+        // koda #2028 the explore agent compacts on the session's pinned
+        // window, one more model call. `reads_koda_exec` checks the counts.
+        a["behaviour"]["sub_agent_window_mismatches"] = Value::Null;
+        for key in ["usage", "usage_by_agent"] {
+            a["summary"][key] = Value::Null;
+        }
         for key in ["elapsed_ms", "session_id"] {
             a["summary"][key] = Value::Null;
         }
