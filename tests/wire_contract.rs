@@ -168,19 +168,21 @@ const CAPTURED_08: &str = concat!(
 
 #[test]
 fn a_koda_exec_run_is_graded_from_its_protocol() {
-    for (captured, version, koda) in [
+    for (captured, version, koda, api_calls) in [
         // Each build was captured before its version bump, so it names the
-        // release before.
-        (CAPTURED_V2, Some(2), "0.6.4"),
-        (CAPTURED_V3, Some(3), "0.7.12"),
-        (CAPTURED_V4, Some(4), "0.7.13"),
-        (CAPTURED_08, None, "0.8.8"),
+        // release before. The 0.8 capture makes one more model call: since
+        // koda #2028 the session's pinned 12,000-token window reaches the
+        // explore agent, which compacts once after reading the long note.
+        (CAPTURED_V2, Some(2), "0.6.4", 18),
+        (CAPTURED_V3, Some(3), "0.7.12", 18),
+        (CAPTURED_V4, Some(4), "0.7.13", 18),
+        (CAPTURED_08, None, "0.8.9", 19),
     ] {
-        graded_from_protocol(captured, version, koda);
+        graded_from_protocol(captured, version, koda, api_calls);
     }
 }
 
-fn graded_from_protocol(captured: &str, version: Option<u64>, koda: &str) {
+fn graded_from_protocol(captured: &str, version: Option<u64>, koda: &str, api_calls: u64) {
     let run = score(Path::new(captured));
     let row = &run.row;
     assert_eq!(row["pass"], true, "{row:#}");
@@ -194,7 +196,7 @@ fn graded_from_protocol(captured: &str, version: Option<u64>, koda: &str) {
     assert_eq!(row["behaviour"]["turn_end_kind"], "complete", "{row:#}");
     assert_eq!(row["behaviour"]["blocked_actions"], 1, "{row:#}");
     assert_eq!(row["behaviour"]["compactions"]["attempts"], 3, "{row:#}");
-    assert_eq!(row["summary"]["usage"]["api_calls"], 18, "{row:#}");
+    assert_eq!(row["summary"]["usage"]["api_calls"], api_calls, "{row:#}");
 }
 
 #[test]
