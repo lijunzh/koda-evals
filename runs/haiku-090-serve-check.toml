@@ -1,0 +1,25 @@
+# 0.9.0 release check, the interactive path: the two serve step tasks (a
+# background agent following Plan, lijunzh/koda#2042; one carried over a
+# server update, #2044) on Haiku instead of Flash-Next (skipped at Lijun's
+# ask), on the candidate 53adaf3. They passed 2 of 2 on Flash-Next at
+# 287c365. Paid API calls, about $0.05.
+#   ./target/release/koda-eval run runs/haiku-090-serve-check.toml
+#
+# Result, 20261206T173017Z: 2 of 2. follows-plan: the switch to Plan fired at
+# 6 s; survives-update: the restart at 19 s; both followed by `changed`
+# notifications (koda #2048). 24 calls, about $0.01.
+name = "haiku-090-serve-check"
+tasks = ["serve-background-follows-plan", "serve-background-survives-update"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "53adaf3"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
