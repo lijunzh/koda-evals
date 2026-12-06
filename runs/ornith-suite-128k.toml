@@ -1,4 +1,4 @@
-# The scored suite on Ornith at the 128K window: the tasks tagged `suite` (33
+# The scored suite on Ornith at the 128K window: the tasks tagged `suite` (34
 # from 2026-12-06), on main. A new baseline, like runs/haiku-suite.toml. Start
 # only when Lijun says the GPU is free. Unload only the model you loaded.
 #   lms load ornith-1.5-35b-a3b --identifier ornith -c 131072 -y
