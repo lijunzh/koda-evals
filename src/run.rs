@@ -1226,7 +1226,7 @@ impl RunOne<'_> {
         let project = self.work.join("project");
         let config = self.work.join("config");
         std::fs::create_dir_all(&config)?;
-        ask_for_log_file(&config)?;
+        write_koda_config(&config)?;
         project::materialize_with(task, Stage::Start, self.koda_repo, &project, self.memory)?;
         // In the project, where every agent's sandbox can write it. It
         // starts as a clone of the task's seed: a build of the start state,
@@ -1663,20 +1663,32 @@ fn koda_log_dir(config: &Path) -> PathBuf {
     config.join("koda").join("logs")
 }
 
-/// Ask the run's koda for a log file. Koda's log database keeps a
-/// session's newest 1,000 lines, and `klog` needs every `model call`; the
-/// file has them all. Set in the run's `config.toml`, not with `-c`: a
-/// koda from before `log_dir` reports an unknown key in the file and runs
-/// on (writing `koda-<pid>.log` as it always did), where an unknown `-c`
-/// key would stop it.
-fn ask_for_log_file(config: &Path) -> Result<()> {
+/// The hosts the run's koda reaches without asking: crates.io, which the
+/// Rust tasks with dependencies (`tokio`) build from, as the Claude Code
+/// wrapper's sandbox allows crates.io only. Koda has no built-in list since
+/// its allow-list was emptied, and a run has nobody to ask.
+const KODA_ALLOWED_HOSTS: &[&str] = &["crates.io", "index.crates.io", "static.crates.io"];
+
+/// The run's koda `config.toml`. It asks for a log file: Koda's log
+/// database keeps a session's newest 1,000 lines, and `klog` needs every
+/// `model call`; the file has them all. And it allows
+/// [`KODA_ALLOWED_HOSTS`]. Set in the file, not with `-c`: a koda from
+/// before a key reports it as unknown in the file and runs on (writing
+/// `koda-<pid>.log` as it always did, with its built-in list), where an
+/// unknown `-c` key would stop it.
+fn write_koda_config(config: &Path) -> Result<()> {
     let dir = config.join("koda");
     std::fs::create_dir_all(&dir)?;
     let path = koda_log_dir(config).display().to_string();
-    std::fs::write(
-        dir.join("config.toml"),
-        format!("log_dir = {}\n", toml::Value::String(path)),
-    )?;
+    let mut text = format!(
+        "log_dir = {}\n\n[sandbox.network.domains]\n",
+        toml::Value::String(path)
+    );
+    for host in KODA_ALLOWED_HOSTS {
+        let host = toml::Value::String(host.to_string());
+        text.push_str(&format!("{host} = \"allow\"\n"));
+    }
+    std::fs::write(dir.join("config.toml"), text)?;
     Ok(())
 }
 
@@ -1904,17 +1916,21 @@ mod tests {
     }
 
     /// The run's koda is asked for a log file, in its `config.toml`, and
-    /// the harness keeps `koda.log` from there.
+    /// the harness keeps `koda.log` from there; the file allows crates.io.
     #[test]
     fn the_run_asks_koda_for_a_log_file_and_keeps_it() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
-        ask_for_log_file(&config).unwrap();
+        write_koda_config(&config).unwrap();
         let file: toml::Table =
             toml::from_str(&std::fs::read_to_string(config.join("koda/config.toml")).unwrap())
                 .unwrap();
         let logs = koda_log_dir(&config);
         assert_eq!(file["log_dir"].as_str(), Some(logs.to_str().unwrap()));
+        let domains = file["sandbox"]["network"]["domains"].as_table().unwrap();
+        for host in KODA_ALLOWED_HOSTS {
+            assert_eq!(domains[*host].as_str(), Some("allow"), "{host}");
+        }
 
         std::fs::create_dir_all(&logs).unwrap();
         std::fs::write(logs.join("koda.log"), "model call purpose=\"turn\"\n").unwrap();
