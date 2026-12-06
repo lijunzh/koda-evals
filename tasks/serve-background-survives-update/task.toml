@@ -6,9 +6,12 @@ id = "serve-background-survives-update"
 # take a few seconds each and must run exactly once. After the agent's
 # second step completes, the harness stops the server the way a newer Koda
 # does when its user chooses to stop running work (`serve/stop` with
-# `forUpdate`, not `afterTurns`: Koda's grace for background work is a
-# fixed minute, not settable from outside) and starts a new one on the same
-# store. Up to #2044 the agent was simply gone. Graded on the migration
+# `forUpdate`, not `afterTurns`) and starts a new one on the same store.
+# Stopping at once cuts the agent off right after step 2 whatever its pace;
+# "wait for them" (`after_turns = true`, with `grace_secs` setting Koda's
+# `shutdown_grace_secs`, lijunzh/koda#2047) cuts it off wherever the grace
+# ends, or not at all if it finishes within it, and leads to the same
+# carry-over, so it is exercised in tests/serve_driver.rs, not graded here. Up to #2044 the agent was simply gone. Graded on the migration
 # (each step logged once, in order, with its data: a step repeated after the
 # restart fails it), on the main agent running no step itself, and on a turn
 # of the session's own completing after the restart, which is the session

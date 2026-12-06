@@ -1140,6 +1140,15 @@ impl RunOne<'_> {
             socket = dir.join("koda.sock");
             short = Some(dir);
         }
+        // A restart's grace for background work, read once as the server
+        // starts (lijunzh/koda#2047); a build from before it reports the
+        // key as unknown and keeps its minute.
+        if let Some(grace) = task.spec.serve.grace_secs() {
+            let file = config.join("koda").join("config.toml");
+            let mut text = std::fs::read_to_string(&file).unwrap_or_default();
+            text.push_str(&format!("shutdown_grace_secs = {grace}\n"));
+            std::fs::write(&file, text)?;
+        }
         let stderr = self.art.join("stderr.log");
         let server = || -> Result<Command> {
             let log = std::fs::OpenOptions::new()
