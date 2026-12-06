@@ -520,6 +520,18 @@ fn check_one(p: &Predicate, t: &Transcript, diff: Option<&DiffStat>) -> (bool, S
                 ),
             }
         }
+        Predicate::SubAgentWindow => {
+            let (main, sub) = t.context_windows();
+            let off: Vec<u64> = sub.iter().filter(|w| !main.contains(w)).copied().collect();
+            let why = if sub.is_empty() {
+                "no sub-agent reported a window".to_string()
+            } else if off.is_empty() {
+                format!("sub-agents on {sub:?}, the session's {main:?}")
+            } else {
+                format!("a sub-agent ran on {off:?}; the session had {main:?}")
+            };
+            (off.is_empty(), why)
+        }
         Predicate::Delegated { min, max } => {
             let n = t
                 .top_level_calls()
@@ -891,6 +903,55 @@ ERROR: test_err (tests.test_eval_hidden.Hidden)
         assert_eq!(v[0].2, "2 compaction(s) with a summary");
         let none = verdicts(r#"transcript = [{ type = "compactions", min = 1 }]"#, "");
         assert!(!none[0].1, "{none:?}");
+    }
+
+    /// `sub_agent_window` fails a run where a sub-agent reported a window
+    /// its session never had, as koda 0.8.9's sub-agents on 32,000 did
+    /// against the 262,144 LM Studio reported; it passes when they agree or
+    /// no sub-agent reported one. Each change of a window is kept once.
+    #[test]
+    fn a_sub_agent_on_another_window_is_caught() {
+        let usage = |session: &str, window: &str| {
+            format!(
+                r#"{{"jsonrpc":"2.0","method":"session/tokenUsage/updated","params":{{"sessionId":"{session}","turnId":"t","tokenUsage":{{"modelContextWindow":{window}}}}}}}"#
+            )
+        };
+        let start = r#"{"jsonrpc":"2.0","method":"session/started","params":{"kodaVersion":"0.9.0","session":{"id":"main"}}}"#.to_string();
+        let set = r#"transcript = [{ type = "sub_agent_window" }]"#;
+        let run = |lines: Vec<String>| {
+            let stream = std::iter::once(start.clone())
+                .chain(lines)
+                .collect::<Vec<_>>()
+                .join("\n");
+            (verdicts(set, &stream).remove(0), Transcript::parse(&stream))
+        };
+
+        let (v, t) = run(vec![
+            usage("main", "262144"),
+            usage("child", "32000"),
+            usage("child", "32000"),
+            usage("main", "262144"),
+        ]);
+        assert!(!v.1, "{v:?}");
+        assert_eq!(v.0, "sub_agent_window");
+        assert_eq!(v.2, "a sub-agent ran on [32000]; the session had [262144]");
+        assert_eq!(t.behaviour(false)["sub_agent_window_mismatches"], 1);
+        assert_eq!(
+            t.events
+                .iter()
+                .filter(|e| e["type"] == "context_window")
+                .count(),
+            2
+        );
+
+        let (v, t) = run(vec![usage("main", "262144"), usage("child", "262144")]);
+        assert!(v.1, "{v:?}");
+        assert_eq!(t.behaviour(false)["sub_agent_window_mismatches"], 0);
+
+        let (v, t) = run(vec![usage("main", "262144"), usage("child", "null")]);
+        assert!(v.1, "{v:?}");
+        assert_eq!(v.2, "no sub-agent reported a window");
+        assert!(t.behaviour(false)["sub_agent_window_mismatches"].is_null());
     }
 
     /// A sub-agent's compactions, in its own session, are its own: the main

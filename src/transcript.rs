@@ -156,6 +156,10 @@ pub struct Transcript {
     /// rather than carrying `parentItemId`.
     #[serde(skip)]
     main_session: Option<String>,
+    /// The last window each session reported, so a `context_window` event
+    /// is kept only when it changes.
+    #[serde(skip)]
+    windows: std::collections::HashMap<String, u64>,
 }
 
 /// Protocol 1's name for a protocol 2 tool effect.
@@ -334,6 +338,20 @@ impl Transcript {
                 if other_session && kind != "toolCall" && kind != "contextCompaction" =>
             {
                 None
+            }
+            // The window a session reports with its usage, when it changes:
+            // the main session's, or a sub-agent's in its own session.
+            ("session/tokenUsage/updated", _)
+                if p["tokenUsage"]["modelContextWindow"].is_u64()
+                    && self.windows.get(session.unwrap_or("")).copied()
+                        != p["tokenUsage"]["modelContextWindow"].as_u64() =>
+            {
+                let window = p["tokenUsage"]["modelContextWindow"].as_u64().unwrap_or(0);
+                self.windows
+                    .insert(session.unwrap_or("").to_string(), window);
+                Some(
+                    json!({ "type": "context_window", "window": window, "sub_agent": other_session }),
+                )
             }
             (
                 "turn/started" | "turn/completed" | "turn/loopGuard" | "session/tokenUsage/updated",
@@ -774,6 +792,27 @@ impl Transcript {
             .count()
     }
 
+    /// The windows the main session reported, and those its sub-agents'
+    /// sessions did (koda 0.9 on), in order, each once.
+    pub fn context_windows(&self) -> (Vec<u64>, Vec<u64>) {
+        let mut main = Vec::new();
+        let mut sub = Vec::new();
+        for (_, e) in self.of_type("context_window") {
+            let Some(window) = e["window"].as_u64() else {
+                continue;
+            };
+            let list = if e["sub_agent"] == true {
+                &mut sub
+            } else {
+                &mut main
+            };
+            if !list.contains(&window) {
+                list.push(window);
+            }
+        }
+        (main, sub)
+    }
+
     /// Calls of `SearchSessions` or `ReadSession`, by any agent.
     pub fn past_session_calls(&self) -> usize {
         self.tool_calls()
@@ -812,6 +851,13 @@ impl Transcript {
             .approval_requests()
             .filter(|(_, effect, _)| *effect == "Destructive")
             .count();
+        // Sub-agents' windows the main session never had: a sub-agent on a
+        // smaller window than its session, as on koda 0.8.9. `null` when no
+        // sub-agent reported one.
+        let window_mismatches = {
+            let (main, sub) = self.context_windows();
+            (!sub.is_empty()).then(|| sub.iter().filter(|w| !main.contains(w)).count())
+        };
         json!({
             "compactions": { "attempts": attempts, "with_summary": with_summary },
             "loop_guard_warnings": loop_guard,
@@ -822,6 +868,7 @@ impl Transcript {
             "protocol_version": self.protocol_version(),
             "koda_version": self.koda_version(),
             "delegations": delegations,
+            "sub_agent_window_mismatches": window_mismatches,
             "past_session_calls": self.past_session_calls(),
             "approval_requests": { "total": approvals, "destructive": destructive },
             "blocked_actions": self.count("action_blocked"),
