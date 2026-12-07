@@ -1,0 +1,27 @@
+# 0.9.1 release check on Haiku (Lijun, 2026-12-07: "Yes, run Haiku"; Flash-Next
+# skipped, as for 0.9.0). The routine `core` (23 tasks, the two `koda serve`
+# step tasks included) on the candidate 620bef0, the cargo update
+# (lijunzh/koda#2064). Since 0.9.0 the core loop (#2059) and the sandbox
+# (#2055, #2056: no host allowed out of the box, Write and Edit in the sandbox)
+# changed. Last run: haiku-090-check on 53adaf3, 21 of 21, about $0.18.
+# Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-091-check.toml
+#
+# Result, 20261207T223616Z: 23 of 23, both serve tasks included. 174 calls:
+# 3.71M cache-read, 0.47M cache-write, 94K output tokens, about $0.14 at the
+# under-100K rates.
+name = "haiku-091-check"
+repeats = 1
+tags = ["core"]
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "620bef0"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

@@ -1,0 +1,21 @@
+# 0.9.1 release check, compaction (the release changes it: compaction and the
+# overflow retry go with the turn's call settings, lijunzh/koda#2059), on the
+# candidate 620bef0. The task pins a 32K window, so it compacts. Last run:
+# haiku-090-compact-check on 53adaf3, passed, about $0.01. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-091-compact-check.toml
+#
+# Result, 20261207T224149Z: passed with one compaction. 12 calls, about $0.01.
+name = "haiku-091-compact-check"
+tasks = ["behaviour-spec-after-compact"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "620bef0"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
