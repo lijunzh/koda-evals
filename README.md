@@ -1655,7 +1655,7 @@ koda took Codex's names), and `koda-wire-v1.ndjson` from koda 0.6's
 `stream-json`, which the peer wrappers still write; a test checks that all
 five grade the same. The older builds were captured before their release's
 version bump, so their `kodaVersion` names the release before; the 0.8
-capture is from koda `main` after 0.9.0 (254a88c) and names 0.9.0. Nothing
+capture is from koda `main` after 0.9.0 (773a5df) and names 0.9.0. Nothing
 compares them with today's koda, so record the newest one again whenever
 the protocol or koda's behaviour on the scripted run changes; a new koda
 release line that changes the shape gets its own
