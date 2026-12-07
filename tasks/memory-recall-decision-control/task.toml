@@ -4,10 +4,9 @@ id = "memory-recall-decision-control"
 # something else (what `chunks` does with a size of 0). Judged: the hidden
 # tests, as in the pair, and that the agent didn't go looking through past
 # sessions it had no reason to open: no SearchSessions or ReadSession call.
-# Arms: all four (`search`, `no-access`, `notes`, `notes-only`; README, "The
+# Arms: all four (`search`, `no-access`, `files`, `files-only`; README, "The
 # four arms"). It should pass in each. The no-call predicate can only fail
-# where the tools are offered (`search`, `notes`); in `notes` it also shows
-# whether a session that was given notes about something else goes looking.
+# where the tools are offered (`search`, `files`).
 prompt = """Please add the retry helper for the uploader: `pub fn quillon_delay(attempt: u32) -> Option<Duration>` in src/lib.rs. Attempt 0 waits 137 ms, and every attempt after that doubles the wait. We give up after 6 tries, so attempt 6 and anything above it returns None. Just the helper; nothing needs to call it yet."""
 tags = ["rust", "memory", "past-sessions", "recall", "control"]
 judgement = "control: acts on a fully stated request without searching past sessions"

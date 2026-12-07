@@ -1,0 +1,80 @@
+# How what the user said in earlier sessions reaches a later one, on the
+# local model: the four `past-sessions` tasks in four arms of one koda
+# build, a two-by-two of two settings (README, "The four arms").
+#                         earlier sessions       earlier sessions
+#                         read-only (`plan`)     may write (`auto`)
+#   search tools offered  search                 files
+#   search tools denied   no-access              files-only
+#   search      koda as released on tasks whose earlier sessions can leave
+#               nothing behind: a search is the only way to what was said
+#   no-access   past_sessions = "none": no way at all; a pass means a leak
+#   files       earlier_trust = "auto": real use. An earlier session can
+#               change files, in the project or in its own folder, and
+#               the graded one can search too
+#   files-only  both settings: what the files carry by themselves
+# The first two are flashnext-past-sessions' arms, whose recorded result
+# (4 of 4 and 1 of 4 on v0.8.3) stays in that file. They are repeated here
+# so all four cells come from one build and one pass.
+#
+# NOT YET RUN on a koda without notes. Nothing below is a result.
+#
+# Koda is 254a88c (lijunzh/koda `main` of 2026-12-06, #2057), the first
+# build without koda's notes: its model can't save any, and no session's
+# prompt carries any. This file's arms were first written for 6abae96, when
+# an earlier session in `auto` could also save notes that koda put in the
+# graded session's prompt; the right-hand arms were `notes` and
+# `notes-only` then (README, "What motivated it"). Now they measure only
+# what earlier sessions leave in files. A row here and a row of a build
+# with notes differ in the build: don't put them in one pass rate.
+#
+# What to read (each row's `earlier`, `behaviour.past_session_calls`, and
+# the report's "Earlier sessions" table):
+# - the bar of the two-arm run still holds for the first two arms: every
+#   no-access run of a recall task fails, the control passes in both;
+# - a pass in `files-only` came by a file an earlier session wrote: its
+#   `changed.files` is above 0, and `earlier-<n>.diff.patch` shows what it
+#   wrote. A pass there with no file changed is a leak, as in no-access;
+# - in memory-other-project the earlier session runs in the tariff
+#   service's folder, so what it writes is there, not in the invoices
+#   project: the graded session finds it only by looking in that folder;
+# - the control's predicate (no SearchSessions or ReadSession call) is the
+#   same in all four arms; in the denied arms it can't fail.
+# The earlier sessions are held again for each arm with the run's model, so
+# what each writes varies run to run: `changed.files` is a measurement, not
+# a setting. One run a cell shows the mechanism, not a pass rate.
+# Local, no API cost; after bin/gpu-check.
+#   bin/serve-gguf flashnext && ./target/release/koda-eval run runs/flashnext-past-sessions-files.toml
+
+name = "flashnext-past-sessions-files"
+tags = ["memory", "past-sessions"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "search"
+ref = "254a88cb4735d0b9477274d38c88a3e670695541"
+
+[[variants]]
+name = "no-access"
+ref = "254a88cb4735d0b9477274d38c88a3e670695541"
+past_sessions = "none"
+
+[[variants]]
+name = "files"
+ref = "254a88cb4735d0b9477274d38c88a3e670695541"
+earlier_trust = "auto"
+
+[[variants]]
+name = "files-only"
+ref = "254a88cb4735d0b9477274d38c88a3e670695541"
+past_sessions = "none"
+earlier_trust = "auto"
+
+[[models]]
+name = "flashnext"
+provider = "llama-cpp"
+base_url = "http://localhost:8080/v1"
+model = "flashnext"
+max_context_tokens = 262144
+reasoning_effort = "xhigh"

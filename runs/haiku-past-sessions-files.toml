@@ -1,0 +1,67 @@
+# How what the user said in earlier sessions reaches a later one, on Claude
+# Haiku 5.5: the four `past-sessions` tasks in the four arms of
+# flashnext-past-sessions-files (see that file and README, "The four arms").
+#                         earlier sessions       earlier sessions
+#                         read-only (`plan`)     may write (`auto`)
+#   search tools offered  search                 files
+#   search tools denied   no-access              files-only
+#
+# PAID. Every run calls Anthropic's API, the earlier sessions included
+# (each is held with the same model, once per arm), so it needs Lijun's yes
+# with an estimate first.
+#
+# NOT YET RUN on a koda without notes. Nothing below is a result of this
+# file as it stands.
+#
+# Koda is 254a88c (lijunzh/koda `main` of 2026-12-06, #2057), the first
+# build without koda's notes. All four arms are this one build, so they
+# differ in the two settings alone.
+#
+# Before, as haiku-past-sessions-notes on 6abae96 (lijunzh/koda `main` of
+# 2026-11-29), when an earlier session in `auto` could save notes and koda
+# put them in the graded session's prompt, the two right-hand arms were
+# `notes` and `notes-only`. They ran once a task,
+# 20261129T145727Z (Lijun: "Use haiku", 2026-11-29; about $0.06 estimated,
+# about $0.04 by the tokens used): `notes` 4 of 4, `notes-only` 2 of 4.
+# memory-correction-wins passed in both on notes alone, with no search: it
+# is the task the search arm fails. No earlier session changed a file in
+# the project, so no pass came by a file. That result measured koda's
+# notes, which koda no longer has; it says nothing of these arms now.
+#
+# What to read is in flashnext-past-sessions-files.toml: the bar for the
+# two read-only arms, and `changed.files` with each session's patch to see
+# what a file carried. The window is capped at 117,000 tokens as in
+# haiku-core, below Haiku's price step.
+#   ./target/release/koda-eval run runs/haiku-past-sessions-files.toml
+
+name = "haiku-past-sessions-files"
+tags = ["memory", "past-sessions"]
+repeats = 1
+jobs = 2
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "search"
+ref = "254a88cb4735d0b9477274d38c88a3e670695541"
+
+[[variants]]
+name = "no-access"
+ref = "254a88cb4735d0b9477274d38c88a3e670695541"
+past_sessions = "none"
+
+[[variants]]
+name = "files"
+ref = "254a88cb4735d0b9477274d38c88a3e670695541"
+earlier_trust = "auto"
+
+[[variants]]
+name = "files-only"
+ref = "254a88cb4735d0b9477274d38c88a3e670695541"
+past_sessions = "none"
+earlier_trust = "auto"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

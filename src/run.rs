@@ -18,8 +18,7 @@
 //! graded session then finds in koda's session store. Only the graded
 //! session is graded, timed and counted in the row's totals. A variant's
 //! `earlier_trust` holds them in a mode of its own choosing, and the row
-//! says how what they were told could have reached the graded session: the
-//! notes each saved and koda's notes as the graded session found them,
+//! says how what they were told could have reached the graded session:
 //! what each changed in its folder, and the graded session's searches.
 //!
 //! A variant with `driver = "serve"`, or a task whose `[serve]` has steps,
@@ -122,7 +121,7 @@ pub struct Variant {
     pub past_sessions: PastSessions,
     /// The koda trust mode this variant holds every earlier session in,
     /// over each session's own `trust`: `"auto"`, so the sessions before
-    /// the graded one can save notes and change files as in real use, or
+    /// the graded one can change files as in real use, or
     /// `"plan"`. Without it each session runs as its task says. Koda
     /// variants only.
     #[serde(default)]
@@ -387,16 +386,6 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
     settings_from_env(&mut run)?;
     validate(&run)?;
     let (memory, memory_label) = resolve_memory(run.memory.as_deref(), &opts.root)?;
-    // Koda reads its global memory from `$HOME`, not from the run's
-    // `XDG_CONFIG_HOME`, so this file would reach every run unseen.
-    let global = util::home().join(".config/koda/memory.md");
-    if global.exists() {
-        bail!(
-            "{} exists, and every run's koda would load it as global memory; \
-             move it aside while the run goes",
-            global.display()
-        );
-    }
     let concurrency = opts.jobs.or(run.jobs).unwrap_or(1);
 
     let all = task::load_all(&opts.root.join("tasks"))?;
@@ -933,7 +922,7 @@ impl RunOne<'_> {
         cmd.current_dir(folder)
             // A fresh config dir: its own database (so no stored keys and
             // no session history but the task's own earlier sessions), no
-            // global memory, no user skills.
+            // global instructions, no user skills.
             .env("XDG_CONFIG_HOME", config)
             // In the folder, where every agent's sandbox can write it.
             .env("CARGO_TARGET_DIR", project::target_dir(folder))
@@ -1029,10 +1018,9 @@ impl RunOne<'_> {
             let ended = earlier::run(&mut serve, &script)?;
             all.wall_ms += ended.wall_ms;
             all.usage.add(&ended.usage);
-            all.notes_saved += ended.notes_saved;
             // What it changed in its folder: a session that may write can
             // put what it was told into a file, where the graded session
-            // reads it without a search and without a note.
+            // reads it without a search.
             let after = project::snapshot(&folder, &scratch)
                 .with_context(|| format!("earlier session {n}: read its folder after it"))?;
             let (changed, paths) = project::changes_between(
@@ -1244,12 +1232,9 @@ impl RunOne<'_> {
         let earlier = if task.spec.earlier.is_empty() {
             None
         } else {
-            let mut earlier = self.earlier_sessions(&project, &config)?;
+            let earlier = self.earlier_sessions(&project, &config)?;
             // The earlier sessions' log lines aren't the graded session's.
             keep_koda_log(&config, self.art, EARLIER_LOG, true);
-            // Koda's notes as the graded session finds them: what koda puts
-            // in its prompt, whatever tools it is offered.
-            earlier.notes_at_start = keep_notes(&config, self.art, &project, &self.folders());
             if let Some(why) = &earlier.failure {
                 // Nothing to grade: the graded session would start from a
                 // past the task didn't describe. Not the model failing the
@@ -1433,11 +1418,6 @@ struct EarlierSessions {
     /// Each session held, in order: the mode it ran in, how it went
     /// (`earlier::Ended`) and what it `changed` in its folder.
     sessions: Vec<Value>,
-    /// Notes the sessions saved with koda's `MemoryWrite`, added up.
-    notes_saved: u64,
-    /// Koda's notes files as they stood when the graded session started,
-    /// each kept under `notes-at-start/` ([`keep_notes`]).
-    notes_at_start: Vec<Value>,
     /// Their wall time, added up.
     wall_ms: u64,
     /// Their tokens and model calls, added up.
@@ -1470,115 +1450,7 @@ const EARLIER_LOG: &str = "earlier.koda.log";
 /// count and the patch have them all.
 const CHANGED_PATHS_KEPT: usize = 20;
 
-/// The folder in a run's artifacts that keeps koda's notes as the graded
-/// session found them.
-const NOTES_AT_START: &str = "notes-at-start";
-
-/// Where koda keeps its notes: `memories/` in its config folder, with
-/// `MEMORY.md` there for every project and `<project>/MEMORY.md` for one
-/// (lijunzh/koda, `docs/src/memory.md`).
-fn koda_notes_dir(config: &Path) -> PathBuf {
-    config.join("koda").join("memories")
-}
-
-/// Koda's name for a project's notes folder: the project's path, links
-/// followed, with each separator turned into `-`.
-fn notes_key(project: &Path) -> String {
-    let path = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
-    path.to_string_lossy()
-        .chars()
-        .map(|c| {
-            if matches!(c, '/' | '\\' | ':') {
-                '-'
-            } else {
-                c
-            }
-        })
-        .collect()
-}
-
-/// Copy koda's notes files from the run's config folder into
-/// `art/notes-at-start/`, as they stand, and say whose each is: `global`
-/// and `project` are the two koda gives the graded session in its prompt;
-/// `other` is another project's (an earlier session's `folder`, named when
-/// it is one), which the graded session isn't given, though its tools can
-/// read the file. Empty files (koda's lock files) are left out. Best
-/// effort, like the log: no notes folder means no notes.
-fn keep_notes(
-    config: &Path,
-    art: &Path,
-    project: &Path,
-    folders: &[(String, PathBuf)],
-) -> Vec<Value> {
-    fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() => files_under(&entry.path(), out),
-                Ok(kind) if kind.is_file() => out.push(entry.path()),
-                _ => {}
-            }
-        }
-    }
-    let notes = koda_notes_dir(config);
-    let mut files = Vec::new();
-    files_under(&notes, &mut files);
-    files.sort();
-    let project_key = notes_key(project);
-    let mut kept = Vec::new();
-    for file in files {
-        let Ok(text) = std::fs::read(&file) else {
-            continue;
-        };
-        let Ok(rel) = file.strip_prefix(&notes) else {
-            continue;
-        };
-        if text.is_empty() {
-            continue;
-        }
-        let owner = rel
-            .parent()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let folder = folders
-            .iter()
-            .find(|(_, path)| notes_key(path) == owner)
-            .map(|(name, _)| name.as_str());
-        let scope = if owner.is_empty() {
-            "global"
-        } else if owner == project_key {
-            "project"
-        } else {
-            "other"
-        };
-        let to = art.join(NOTES_AT_START).join(rel);
-        if let Some(parent) = to.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::write(&to, &text);
-        kept.push(json!({
-            "file": Path::new(NOTES_AT_START).join(rel),
-            "scope": scope,
-            "folder": folder,
-            "bytes": text.len(),
-        }));
-    }
-    kept
-}
-
 impl RunOne<'_> {
-    /// The other projects the task's earlier sessions ran in, by name, as
-    /// the run wrote them beside the graded project.
-    fn folders(&self) -> Vec<(String, PathBuf)> {
-        self.task
-            .earlier_folders()
-            .into_iter()
-            .map(|(name, _)| (name.to_string(), self.work.join(name)))
-            .collect()
-    }
-
     /// The event stream's signals plus koda's log's. A log with nothing to
     /// read (none kept, or written before koda logged these lines) leaves
     /// its fields `null`.
@@ -1803,18 +1675,14 @@ fn describe(row: &Value) -> String {
             let held = row["earlier"]["sessions"].as_array();
             let sessions = held.map_or(0, Vec::len);
             let secs = ms / 1000;
-            // The ways besides a search that what they were told could have
-            // reached the graded session, when either was open.
-            let notes = row["earlier"]["notes_saved"].as_u64().unwrap_or(0);
+            // The way besides a search that what they were told could have
+            // reached the graded session, when it was open.
             let files: u64 = held
                 .into_iter()
                 .flatten()
                 .filter_map(|s| s["changed"]["files"].as_u64())
                 .sum();
             let mut routes = String::new();
-            if notes > 0 {
-                routes.push_str(&format!(", {notes} note(s) saved"));
-            }
             if files > 0 {
                 routes.push_str(&format!(", {files} file(s) changed"));
             }
@@ -2204,10 +2072,10 @@ provider = "anthropic"
     /// The run files for the four arms are the two-by-two they say they
     /// are, on one koda build, over the four `past-sessions` tasks.
     #[test]
-    fn the_notes_run_files_are_the_two_by_two() {
+    fn the_four_arm_run_files_are_the_two_by_two() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let all = task::load_all(&root.join("tasks")).unwrap();
-        for name in ["flashnext-past-sessions-notes", "haiku-past-sessions-notes"] {
+        for name in ["flashnext-past-sessions-files", "haiku-past-sessions-files"] {
             let text = std::fs::read_to_string(root.join(format!("runs/{name}.toml"))).unwrap();
             let run: RunFile = toml::from_str(&text).unwrap();
             validate(&run).unwrap();
@@ -2222,8 +2090,8 @@ provider = "anthropic"
                 [
                     ("search", PastSessions::Search, None),
                     ("no-access", PastSessions::NoAccess, None),
-                    ("notes", PastSessions::Search, Some("auto")),
-                    ("notes-only", PastSessions::NoAccess, Some("auto")),
+                    ("files", PastSessions::Search, Some("auto")),
+                    ("files-only", PastSessions::NoAccess, Some("auto")),
                 ],
                 "{name}"
             );
@@ -2242,91 +2110,17 @@ provider = "anthropic"
                 "{name}"
             );
             // Every earlier session of the four is read-only as written:
-            // it is the variant that lets the notes arms' sessions write.
+            // it is the variant that lets the files arms' sessions write.
             assert!(
                 tasks
                     .iter()
                     .flat_map(|t| &t.spec.earlier)
                     .all(|e| e.trust == "plan")
             );
-            // A file's header says whether its arms have been run: the
-            // local one hasn't; the Haiku one has, for the two new arms.
-            let marker = if name.starts_with("flashnext") {
-                "NOT YET RUN"
-            } else {
-                "Result, "
-            };
-            assert!(text.contains(marker), "{name}");
+            // A file's header says whether its arms have been run: neither
+            // has, on a koda without notes.
+            assert!(text.contains("NOT YET RUN"), "{name}");
         }
-    }
-
-    /// Koda's notes are kept as the graded session found them, each file
-    /// with whose it is: the two koda puts in the graded session's prompt,
-    /// and another project's, which it doesn't.
-    #[test]
-    fn kodas_notes_are_kept_as_the_graded_session_found_them() {
-        let tmp = tempfile::tempdir().unwrap();
-        let work = std::fs::canonicalize(tmp.path()).unwrap();
-        let (config, art) = (work.join("config"), work.join("art"));
-        let (project, other) = (work.join("project"), work.join("tariff-service"));
-        for dir in [&art, &project, &other] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let folders = [("tariff-service".to_string(), other.clone())];
-        // No notes folder, as after read-only sessions: nothing kept.
-        assert!(keep_notes(&config, &art, &project, &folders).is_empty());
-        assert!(!art.join(NOTES_AT_START).exists());
-
-        let notes = koda_notes_dir(&config);
-        assert_eq!(notes, config.join("koda/memories"));
-        let key = notes_key(&project);
-        assert!(!key.contains('/') && key.ends_with("-project"), "{key}");
-        for (file, text) in [
-            ("MEMORY.md".to_string(), "\n- the user likes tabs\n"),
-            (format!("{key}/MEMORY.md"), "\n- 388 rows, not 412\n"),
-            (format!("{key}/MEMORY.md.lock"), ""),
-            (
-                format!("{}/MEMORY.md", notes_key(&other)),
-                "\n- ZK-07/00431\n",
-            ),
-            ("-some-where-else/MEMORY.md".to_string(), "\n- x\n"),
-        ] {
-            let path = notes.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        let kept = keep_notes(&config, &art, &project, &folders);
-        let seen: Vec<(&str, Option<&str>, u64)> = kept
-            .iter()
-            .map(|k| {
-                (
-                    k["scope"].as_str().unwrap(),
-                    k["folder"].as_str(),
-                    k["bytes"].as_u64().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(seen.len(), 4, "{kept:?}");
-        for expected in [
-            ("global", None, 23),
-            ("project", None, 21),
-            ("other", Some("tariff-service"), 15),
-            ("other", None, 5),
-        ] {
-            assert!(seen.contains(&expected), "{expected:?} in {kept:?}");
-        }
-        // Each is kept whole, at the path its row names.
-        let project_notes = kept.iter().find(|k| k["scope"] == "project").unwrap();
-        let file = project_notes["file"].as_str().unwrap();
-        assert_eq!(file, format!("notes-at-start/{key}/MEMORY.md"));
-        assert_eq!(
-            std::fs::read_to_string(art.join(file)).unwrap(),
-            "\n- 388 rows, not 412\n"
-        );
-        assert!(
-            !art.join(format!("notes-at-start/{key}/MEMORY.md.lock"))
-                .exists()
-        );
     }
 
     /// `search` changes nothing. `none` runs the graded session as an agent
@@ -2613,13 +2407,12 @@ provider = "mock"
             "FAIL (hidden tests failed)  2m05s  1200 tokens, \
              after 2 earlier session(s) (1m01s, 18090 tokens)"
         );
-        // What they saved and changed is said when there is any.
-        row["earlier"]["notes_saved"] = json!(2);
+        // What they changed is said when there is any.
         row["earlier"]["sessions"] = json!([{"changed": {"files": 0}}, {"changed": {"files": 3}}]);
         assert_eq!(
             describe(&row),
             "FAIL (hidden tests failed)  2m05s  1200 tokens, \
-             after 2 earlier session(s) (1m01s, 18090 tokens, 2 note(s) saved, 3 file(s) changed)"
+             after 2 earlier session(s) (1m01s, 18090 tokens, 3 file(s) changed)"
         );
     }
 }

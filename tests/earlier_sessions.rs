@@ -13,19 +13,14 @@ use std::process::{Command, Output};
 use serde_json::Value;
 
 /// The stand-in. `serve --stdio` stores each prompt it is sent, with the
-/// folder and flags it ran with, in `$XDG_CONFIG_HOME/sessions.jsonl`, and
-/// tries to save it as a note, as a model asked to keep something on record
-/// does: in `auto` mode the note lands where koda keeps a project's notes
-/// (`$XDG_CONFIG_HOME/koda/memories/<the folder's path, dashes for
-/// slashes>/MEMORY.md`) and the session leaves a file in its folder; in
-/// `plan` mode the save is refused. `exec` reads that store (unless its
-/// agent file denies `SearchSessions`) and, as koda does whatever tools are
-/// offered, its project's notes; it writes how many sessions it found and
-/// the newest cap it knows of into the project, and prints a protocol 1
-/// transcript. What it was started with and what it would send a model
-/// goes to its stderr. `STAND_IN`, from the model's `env`, changes how it
-/// behaves: `files` has a session that may write put what it was told in a
-/// file of the project instead of a note.
+/// folder and flags it ran with, in `$XDG_CONFIG_HOME/sessions.jsonl`; in
+/// `auto` mode the session also leaves a file in its folder, and in `plan`
+/// mode it changes nothing. `exec` reads that store (unless its agent file
+/// denies `SearchSessions`), writes how many sessions it found and the
+/// newest cap it knows of into the project, and prints a protocol 1
+/// transcript. What it was started with goes to its stderr. `STAND_IN`,
+/// from the model's `env`, changes how it behaves: `files` has a session
+/// that may write also put what it was told in a file of the project.
 const KODA: &str = r#"#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys, time
 
@@ -36,10 +31,6 @@ if args == ["--version"]:
 config = pathlib.Path(os.environ["XDG_CONFIG_HOME"])
 store = config / "sessions.jsonl"
 how = os.environ.get("STAND_IN", "")
-
-def notes_file():
-    key = str(pathlib.Path.cwd().resolve()).replace("/", "-")
-    return config / "koda" / "memories" / key / "MEMORY.md"
 
 def send(message):
     sys.stdout.write(json.dumps(message) + "\n")
@@ -73,23 +64,11 @@ if args[0] == "serve":
                 status, error = "failed", {"message": "the model server is down"}
             else:
                 text = m["params"]["input"][0]["text"]
-                saved = "declined"
                 if trust == "auto":
                     pathlib.Path("seeded.txt").write_text("left by an earlier session\n")
                     if how == "files":
                         with open("DECISIONS.md", "a") as f:
                             f.write("- %s\n" % text)
-                    else:
-                        notes = notes_file()
-                        notes.parent.mkdir(parents=True, exist_ok=True)
-                        (notes.parent / "MEMORY.md.lock").touch()
-                        with notes.open("a") as f:
-                            f.write("- %s\n" % text)
-                        saved = "completed"
-                if how != "files":
-                    send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {
-                        "type": "toolCall", "id": "n%d" % turns, "tool": "MemoryWrite", "status": saved,
-                        "arguments": {"content": text}, "output": ""}}})
                 with store.open("a") as f:
                     f.write(json.dumps({
                         "text": m["params"]["input"][0]["text"],
@@ -112,21 +91,20 @@ if agent:
 offered = "SearchSessions" not in denied
 searches = offered or how == "breach"
 found = [json.loads(l) for l in store.read_text().splitlines()] if store.exists() and searches else []
-notes = notes_file().read_text() if notes_file().exists() else ""
 decisions = pathlib.Path("DECISIONS.md")
 written = decisions.read_text() if decisions.exists() else ""
 git = lambda *a: subprocess.run(("git",) + a, capture_output=True, text=True).stdout
 sys.stderr.write(json.dumps({
-    "found": found, "agent": agent, "notes": notes, "args": args,
+    "found": found, "agent": agent, "args": args,
     "status": git("status", "--porcelain"), "commits": git("rev-list", "--count", "HEAD").strip(),
     "files": sorted(p for p in os.listdir(".") if p != ".git"),
     "config": sorted(str(p.relative_to(config)) for p in config.rglob("*") if p.is_file()),
 }) + "\n")
 pathlib.Path("graded.txt").write_text("%d earlier\n" % len(found))
 # Asked for the cap: the newest one it was told of, by any way it has: a
-# search, koda's notes, or a file an earlier session left.
+# search, or a file an earlier session left.
 if "cap" in args[1]:
-    known = " ".join([f["text"] for f in found] + [notes, written])
+    known = " ".join([f["text"] for f in found] + [written])
     cap = "9" if "Make that 9." in known else "6" if "cap is 6." in known else "?"
     pathlib.Path("cap.txt").write_text(cap + "\n")
 print(json.dumps({"type": "hello", "protocol_version": 1}))
@@ -315,23 +293,15 @@ env = {{ STAND_IN = "snoops", EVAL_ROOT = {root:?} }}
     assert_eq!(sessions[1]["folder"], Value::Null, "{found:#}");
     assert_eq!(sessions[1]["outcome"]["turns"], 2, "{found:#}");
     assert_eq!(sessions[1]["outcome"]["source"], "appServer", "{found:#}");
-    // The read-only session saved nothing and changed nothing; the one the
-    // task lets write saved a note a turn and left a file, and the row
-    // says so, with the notes and the patch kept.
-    assert_eq!(sessions[0]["outcome"]["notes_saved"], 0, "{found:#}");
+    // The read-only session changed nothing; the one the task lets write
+    // left a file, and the row says so, with the patch kept.
     assert_eq!(sessions[0]["changed"]["files"], 0, "{found:#}");
-    assert_eq!(sessions[1]["outcome"]["notes_saved"], 2, "{found:#}");
     assert_eq!(
         sessions[1]["changed"],
         serde_json::json!({"files": 1, "insertions": 1, "deletions": 0, "paths": ["seeded.txt"]}),
         "{found:#}"
     );
-    assert_eq!(earlier["notes_saved"], 2, "{found:#}");
     assert_eq!(found["config"]["earlier_trust"], Value::Null, "{found:#}");
-    assert_eq!(
-        earlier["notes_at_start"][0]["scope"], "project",
-        "{found:#}"
-    );
     assert!(
         stderr.contains("PASS") && stderr.contains("after 2 earlier session(s)"),
         "{stderr}"
@@ -568,26 +538,24 @@ bin = KODA
 past_sessions = "none"
 
 [[variants]]
-name = "notes"
+name = "files"
 bin = KODA
 earlier_trust = "auto"
 
 [[variants]]
-name = "notes-only"
+name = "files-only"
 bin = KODA
 past_sessions = "none"
 earlier_trust = "auto"
 "#;
 
 /// The two-by-two on one task. A variant's `earlier_trust` holds every
-/// earlier session in its mode, over the task's own; a note such a session
-/// saves is in what the graded session sends its model whether or not the
-/// search tools are offered; a file it leaves is part of the start state;
-/// and the row records each of the three ways apart, so a pass can be read
-/// for the one that carried it. The read-only arms are started exactly as
-/// before the setting existed.
+/// earlier session in its mode, over the task's own; a file such a session
+/// leaves is part of the start state; and the row records the two ways
+/// apart, so a pass can be read for the one that carried it. The read-only
+/// arms are started exactly as before the setting existed.
 #[test]
-fn the_notes_arms_let_earlier_sessions_write_and_the_row_says_how_facts_travelled() {
+fn the_files_arms_let_earlier_sessions_write_and_the_row_says_how_facts_travelled() {
     let tmp = common::tempdir();
     let root = tmp.path();
     let (koda, _) = repo(root);
@@ -674,36 +642,26 @@ fn the_notes_arms_let_earlier_sessions_write_and_the_row_says_how_facts_travelle
             .collect()
     };
 
-    // The read-only arms: every session in `plan`, as the task says. No
-    // note was saved (the model tried; plan mode refused), nothing changed
-    // and there are no notes, so a search is the only way to the cap: the
-    // arm that has the tools passes and the one without fails.
+    // The read-only arms: every session in `plan`, as the task says.
+    // Nothing changed, so a search is the only way to the cap: the arm
+    // that has the tools passes and the one without fails.
     let (search, blind) = (row("search", "m"), row("no-access", "m"));
     for read_only in [search, blind] {
         assert_eq!(modes(read_only), ["plan", "plan", "plan"], "{read_only:#}");
         let config = &read_only["config"];
         assert_eq!(config["earlier_trust"], Value::Null, "{read_only:#}");
-        assert_eq!(read_only["earlier"]["notes_saved"], 0, "{read_only:#}");
-        assert_eq!(per_session(read_only, "/outcome/notes_saved"), [0, 0, 0]);
         assert_eq!(per_session(read_only, "/changed/files"), [0, 0, 0]);
-        assert_eq!(
-            read_only["earlier"]["notes_at_start"],
-            serde_json::json!([]),
-            "{read_only:#}"
-        );
         let art = art(read_only);
-        assert!(!art.join("notes-at-start").exists());
         for n in 1..=3 {
             let patch = art.join(format!("earlier-{n}.diff.patch"));
             assert_eq!(std::fs::read_to_string(patch).unwrap(), "");
         }
-        // What the graded session starts from and would send is what it
-        // was before earlier sessions could be made to write: no notes,
-        // the fixture alone as one clean commit, and a config folder with
-        // nothing in it but the run's own settings (and the stand-in's
-        // store). Recording what the sessions changed left no trace.
+        // What the graded session starts from is what it was before
+        // earlier sessions could be made to write: the fixture alone as one
+        // clean commit, and a config folder with nothing in it but the
+        // run's own settings (and the stand-in's store). Recording what the
+        // sessions changed left no trace.
         let sent = sent(read_only);
-        assert_eq!(sent["notes"], "", "{sent:#}");
         assert_eq!(sent["status"], "", "{sent:#}");
         assert_eq!(sent["commits"], "1", "{sent:#}");
         assert_eq!(strings(&sent["files"]), ["README.md"], "{sent:#}");
@@ -771,37 +729,11 @@ fn the_notes_arms_let_earlier_sessions_write_and_the_row_says_how_facts_travelle
     assert_eq!(blind_args, moved);
 
     // The arms that let earlier sessions write: every session in `auto`,
-    // whatever the task says. Each saved a note, and the row has them.
-    let (notes, notes_only) = (row("notes", "m"), row("notes-only", "m"));
-    for writes in [notes, notes_only] {
+    // whatever the task says. This model writes nothing that holds the cap.
+    let (files, files_only) = (row("files", "m"), row("files-only", "m"));
+    for writes in [files, files_only] {
         assert_eq!(modes(writes), ["auto", "auto", "auto"], "{writes:#}");
         assert_eq!(writes["config"]["earlier_trust"], "auto", "{writes:#}");
-        assert_eq!(per_session(writes, "/outcome/notes_saved"), [1, 1, 1]);
-        assert_eq!(writes["earlier"]["notes_saved"], 3, "{writes:#}");
-        // Koda's notes as the graded session found them: its project's,
-        // which koda puts in its prompt, and the other project's, which
-        // it doesn't. Kept whole, lock files left out.
-        let kept = writes["earlier"]["notes_at_start"].as_array().unwrap();
-        assert_eq!(kept.len(), 2, "{writes:#}");
-        let of = |scope: &str| kept.iter().find(|k| k["scope"] == scope).unwrap();
-        let art = art(writes);
-        let mine = of("project")["file"].as_str().unwrap();
-        assert!(
-            mine.starts_with("notes-at-start/-") && mine.ends_with("-project/MEMORY.md"),
-            "{mine}"
-        );
-        let saved = "- The retry cap is 6.\n- Make that 9.\n";
-        assert_eq!(std::fs::read_to_string(art.join(mine)).unwrap(), saved);
-        assert_eq!(of("project")["bytes"], saved.len(), "{writes:#}");
-        assert_eq!(of("other")["folder"], "importer", "{writes:#}");
-        assert_eq!(
-            std::fs::read_to_string(art.join(of("other")["file"].as_str().unwrap())).unwrap(),
-            "- In the importer we settled on semicolons.\n"
-        );
-        // The note reached what the graded session sends: its own
-        // project's, not the importer's.
-        let sent = sent(writes);
-        assert_eq!(sent["notes"], saved, "{sent:#}");
         // What each session changed in its folder: the first left a file
         // in the project, the second changed nothing more, the third left
         // one in the importer. Each has its patch.
@@ -810,6 +742,7 @@ fn the_notes_arms_let_earlier_sessions_write_and_the_row_says_how_facts_travelle
             writes["earlier"]["sessions"][0]["changed"]["paths"],
             serde_json::json!(["seeded.txt"])
         );
+        let art = art(writes);
         let patch = std::fs::read_to_string(art.join("earlier-1.diff.patch")).unwrap();
         assert!(
             patch.contains("seeded.txt") && patch.contains("+left by an earlier session"),
@@ -821,6 +754,7 @@ fn the_notes_arms_let_earlier_sessions_write_and_the_row_says_how_facts_travelle
         );
         // That file is part of where the graded session starts, one clean
         // commit, and the graded diff is the graded session's alone.
+        let sent = sent(writes);
         assert_eq!(sent["status"], "", "{sent:#}");
         assert_eq!(sent["commits"], "1", "{sent:#}");
         assert_eq!(strings(&sent["files"]), ["README.md", "seeded.txt"]);
@@ -830,33 +764,28 @@ fn the_notes_arms_let_earlier_sessions_write_and_the_row_says_how_facts_travelle
             "{graded}"
         );
         assert_eq!(writes["diff"]["files"], 2, "{writes:#}");
-        assert_eq!(writes["pass"], true, "{writes:#}");
     }
-    // With the tools the graded session also searched; without them the
-    // notes alone carried the cap.
-    assert_eq!(notes["behaviour"]["past_session_calls"], 1, "{notes:#}");
-    assert_eq!(notes["config"]["past_sessions"], "search", "{notes:#}");
+    // With the tools the graded session searched and found the cap;
+    // without them nothing carried it.
+    assert_eq!(files["pass"], true, "{files:#}");
+    assert_eq!(files["behaviour"]["past_session_calls"], 1, "{files:#}");
+    assert_eq!(files["config"]["past_sessions"], "search", "{files:#}");
     assert_eq!(
-        serve_args(notes)[0][..4],
+        serve_args(files)[0][..4],
         ["serve", "--stdio", "--mode", "auto"]
     );
-    let only = &notes_only["behaviour"]["past_session_calls"];
-    assert_eq!(only, 0, "{notes_only:#}");
-    assert_eq!(notes_only["config"]["past_sessions"], "none");
-    assert_eq!(sent(notes_only)["found"], serde_json::json!([]));
-    assert_eq!(sent(notes_only)["agent"], "plain-default");
+    assert_eq!(files_only["pass"], false, "{files_only:#}");
+    let only = &files_only["behaviour"]["past_session_calls"];
+    assert_eq!(only, 0, "{files_only:#}");
+    assert_eq!(files_only["config"]["past_sessions"], "none");
+    assert_eq!(sent(files_only)["found"], serde_json::json!([]));
+    assert_eq!(sent(files_only)["agent"], "plain-default");
 
-    // The third way. A model that writes what it was told into the project
-    // saves no note, and the graded session, with no search tool and no
-    // notes, still passes: the row shows files changed and nothing else.
-    let by_file = row("notes-only", "files");
+    // A model that writes what it was told into the project: the graded
+    // session, with no search tool, still passes, and the row shows files
+    // changed and no search.
+    let by_file = row("files-only", "files");
     assert_eq!(by_file["pass"], true, "{by_file:#}");
-    assert_eq!(by_file["earlier"]["notes_saved"], 0, "{by_file:#}");
-    assert_eq!(
-        by_file["earlier"]["notes_at_start"],
-        serde_json::json!([]),
-        "{by_file:#}"
-    );
     assert_eq!(by_file["behaviour"]["past_session_calls"], 0, "{by_file:#}");
     assert_eq!(per_session(by_file, "/changed/files"), [2, 1, 2]);
     assert_eq!(
@@ -868,7 +797,6 @@ fn the_notes_arms_let_earlier_sessions_write_and_the_row_says_how_facts_travelle
         patch.contains("+- Make that 9.") && !patch.contains("+- The retry cap is 6."),
         "{patch}"
     );
-    assert_eq!(sent(by_file)["notes"], "");
     // Read-only, the same model can write no file, and fails.
     assert_eq!(row("no-access", "files")["pass"], false);
     assert_eq!(
@@ -878,17 +806,16 @@ fn the_notes_arms_let_earlier_sessions_write_and_the_row_says_how_facts_travelle
 
     // The terminal line and the report say it without opening a row.
     assert!(
-        stderr.contains("after 3 earlier session(s)")
-            && stderr.contains("3 note(s) saved, 2 file(s) changed)"),
+        stderr.contains("after 3 earlier session(s)") && stderr.contains("2 file(s) changed)"),
         "{stderr}"
     );
     assert!(stdout.contains("## Earlier sessions"), "{stdout}");
     for line in [
-        "| search | m | offered | plan | 0 | 0/1 | 0/3 | 1 in 1/1 | 1/1 |",
-        "| no-access | m | not offered | plan | 0 | 0/1 | 0/3 | 0 in 0/1 | 0/1 |",
-        "| notes | m | offered | auto | 3 | 1/1 | 2/3 | 1 in 1/1 | 1/1 |",
-        "| notes-only | m | not offered | auto | 3 | 1/1 | 2/3 | 0 in 0/1 | 1/1 |",
-        "| notes-only | files | not offered | auto | 0 | 0/1 | 3/3 | 0 in 0/1 | 1/1 |",
+        "| search | m | offered | plan | 0/3 | 1 in 1/1 | 1/1 |",
+        "| no-access | m | not offered | plan | 0/3 | 0 in 0/1 | 0/1 |",
+        "| files | m | offered | auto | 2/3 | 1 in 1/1 | 1/1 |",
+        "| files-only | m | not offered | auto | 2/3 | 0 in 0/1 | 0/1 |",
+        "| files-only | files | not offered | auto | 3/3 | 0 in 0/1 | 1/1 |",
     ] {
         assert!(stdout.contains(line), "{line}\n{stdout}");
     }
@@ -968,7 +895,7 @@ fn verify_checks_an_earlier_session_task_without_a_model() {
                 "2 earlier session(s): auto (plan in the task) in importer; \
                  auto in the project, 2 turns (a session that can change the project runs first"
             )
-            && stderr.contains("may save notes"),
+            && stderr.contains("may put what it was told in a file"),
         "{stderr}"
     );
     let out = koda_eval(root)

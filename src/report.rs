@@ -8,8 +8,7 @@
 //! that explain a failure (compactions, Edit rejections, time-limit hits).
 //! Runs of tasks that start with earlier sessions get a table of their
 //! own: per variant, the ways what those sessions were told could have
-//! reached the graded one (a search, koda's notes, a file), beside the
-//! passes.
+//! reached the graded one (a search, a file), beside the passes.
 //! The header names the configuration the rows were measured under. Raw
 //! counts sit next to every percentage: with about ten tasks and three
 //! repeats, a few points is noise.
@@ -74,12 +73,6 @@ struct Earlier {
     past_sessions: Option<String>,
     /// The mode each session was held in.
     trusts: Vec<String>,
-    /// Notes the sessions saved with `MemoryWrite`.
-    notes_saved: u64,
-    /// The graded session started with notes koda puts in its prompt: its
-    /// project's or the global ones. `None` on a row from before the
-    /// notes were kept.
-    started_with_notes: Option<bool>,
     /// Sessions that changed files in their folder, of the sessions held;
     /// `None` on a row from before that was recorded.
     changed: Option<(u64, u64)>,
@@ -95,22 +88,12 @@ impl Earlier {
                 sessions.len() as u64,
             )
         });
-        let started_with_notes = row["earlier"]["notes_at_start"].as_array().map(|notes| {
-            notes
-                .iter()
-                .any(|n| n["scope"] == "global" || n["scope"] == "project")
-        });
         Some(Earlier {
             past_sessions: row["config"]["past_sessions"].as_str().map(str::to_string),
             trusts: sessions
                 .iter()
                 .filter_map(|s| s["trust"].as_str().map(str::to_string))
                 .collect(),
-            notes_saved: sessions
-                .iter()
-                .filter_map(|s| s["outcome"]["notes_saved"].as_u64())
-                .sum(),
-            started_with_notes,
             changed,
         })
     }
@@ -559,7 +542,6 @@ fn earlier_line(rows: &[Row], variant: &str, model: &str) -> Option<String> {
         })
     })));
     let trust = or_dash(distinct(mine.iter().flat_map(|(_, e)| e.trusts.iter())));
-    let notes: u64 = mine.iter().map(|(_, e)| e.notes_saved).sum();
     let k_of_n = |flags: Vec<bool>| {
         if flags.is_empty() {
             "-".to_string()
@@ -567,11 +549,6 @@ fn earlier_line(rows: &[Row], variant: &str, model: &str) -> Option<String> {
             format!("{}/{}", flags.iter().filter(|&&f| f).count(), flags.len())
         }
     };
-    let with_notes = k_of_n(
-        mine.iter()
-            .filter_map(|(_, e)| e.started_with_notes)
-            .collect(),
-    );
     let changed: Vec<(u64, u64)> = mine.iter().filter_map(|(_, e)| e.changed).collect();
     let changed = if changed.is_empty() {
         "-".to_string()
@@ -598,7 +575,7 @@ fn earlier_line(rows: &[Row], variant: &str, model: &str) -> Option<String> {
     };
     let passed: Vec<bool> = mine.iter().filter_map(|(r, _)| r.pass).collect();
     Some(format!(
-        "| {variant} | {model} | {tools} | {trust} | {notes} | {with_notes} | {changed} | {searched} | {} |",
+        "| {variant} | {model} | {tools} | {trust} | {changed} | {searched} | {} |",
         k_of_n(passed)
     ))
 }
@@ -911,14 +888,14 @@ fn render(rows: &[Row], meta: &Value, dir_name: &str) -> String {
         let _ = writeln!(out, "\n## Earlier sessions\n");
         let _ = writeln!(
             out,
-            "| variant | model | search tools | earlier sessions | notes saved | started with notes | changed files | past-session calls | passed |\n|---|---|---|---|---|---|---|---|---|"
+            "| variant | model | search tools | earlier sessions | changed files | past-session calls | passed |\n|---|---|---|---|---|---|---|"
         );
         for line in lines {
             let _ = writeln!(out, "{line}");
         }
         let _ = writeln!(
             out,
-            "\nOver the runs of tasks that start with earlier sessions, per variant and model. What those sessions were told can reach the graded session three ways, and a pass shows only the ways that were open. A search: whether SearchSessions and ReadSession were offered, and past-session calls, the graded sessions' calls to either with the runs that made any. Koda's notes: earlier sessions is the mode they were held in (`plan` is read-only: no note, no file), notes saved is their MemoryWrite notes summed, and started with notes is the runs whose graded session began with notes koda puts in its prompt, its project's or the global ones (a note saved in another project isn't among them). A file: changed files is the earlier sessions that changed files in their folder, of those held. Each row's `earlier` has the detail, and its artifacts the notes (`notes-at-start/`) and each session's patch (`earlier-<n>.diff.patch`). `-` means the rows don't say."
+            "\nOver the runs of tasks that start with earlier sessions, per variant and model. What those sessions were told can reach the graded session two ways, and a pass shows only the ways that were open. A search: whether SearchSessions and ReadSession were offered, and past-session calls, the graded sessions' calls to either with the runs that made any. A file: earlier sessions is the mode they were held in (`plan` is read-only: no file), and changed files is the earlier sessions that changed files in their folder, of those held. Each row's `earlier` has the detail, and its artifacts each session's patch (`earlier-<n>.diff.patch`). `-` means the rows don't say."
         );
     }
 
@@ -1030,25 +1007,17 @@ mod tests {
     /// for a run without such tasks.
     #[test]
     fn earlier_sessions_get_a_table_of_the_ways_to_what_they_were_told() {
-        let row = |task: &str,
-                   variant: &str,
-                   tools: &str,
-                   pass: Value,
-                   sessions: Value,
-                   notes: Value,
-                   calls: u64| {
-            json!({
-                "task": task, "variant": variant, "model": "m", "pass": pass,
-                "config": {"past_sessions": tools},
-                "behaviour": {"past_session_calls": calls},
-                "earlier": {"sessions": sessions, "notes_at_start": notes},
-            })
-            .to_string()
-        };
-        let held = |trust: &str, notes: u64, files: u64| json!({"trust": trust, "outcome": {"notes_saved": notes}, "changed": {"files": files}});
-        let project_notes =
-            json!([{"scope": "project", "file": "notes-at-start/-w-project/MEMORY.md"}]);
-        let other_notes = json!([{"scope": "other", "folder": "tariff-service"}]);
+        let row =
+            |task: &str, variant: &str, tools: &str, pass: Value, sessions: Value, calls: u64| {
+                json!({
+                    "task": task, "variant": variant, "model": "m", "pass": pass,
+                    "config": {"past_sessions": tools},
+                    "behaviour": {"past_session_calls": calls},
+                    "earlier": {"sessions": sessions},
+                })
+                .to_string()
+            };
+        let held = |trust: &str, files: u64| json!({"trust": trust, "changed": {"files": files}});
         let text = [
             // Read-only sessions: a search is the only way.
             row(
@@ -1056,8 +1025,7 @@ mod tests {
                 "search",
                 "search",
                 json!(true),
-                json!([held("plan", 0, 0), held("plan", 0, 0)]),
-                json!([]),
+                json!([held("plan", 0), held("plan", 0)]),
                 3,
             ),
             row(
@@ -1065,8 +1033,7 @@ mod tests {
                 "search",
                 "search",
                 json!(false),
-                json!([held("plan", 0, 0)]),
-                json!([]),
+                json!([held("plan", 0)]),
                 0,
             ),
             row(
@@ -1074,47 +1041,52 @@ mod tests {
                 "no-access",
                 "none",
                 json!(false),
-                json!([held("plan", 0, 0), held("plan", 0, 0)]),
-                json!([]),
+                json!([held("plan", 0), held("plan", 0)]),
                 0,
             ),
-            // Sessions that may write: notes, and once a file.
+            // Sessions that may write: once a file.
             row(
                 "two",
-                "notes-only",
+                "files-only",
                 "none",
                 json!(true),
-                json!([held("auto", 1, 0), held("auto", 2, 1)]),
-                project_notes.clone(),
+                json!([held("auto", 0), held("auto", 1)]),
                 0,
             ),
-            // A note saved in another project isn't in the prompt.
             row(
                 "other",
-                "notes-only",
+                "files-only",
                 "none",
                 json!(false),
-                json!([held("auto", 1, 0)]),
-                other_notes,
+                json!([held("auto", 0)]),
                 0,
             ),
             // A run that wasn't counted still says what happened in it.
             row(
                 "one",
-                "notes-only",
+                "files-only",
                 "none",
                 json!(null),
-                json!([held("auto", 1, 0)]),
-                project_notes,
+                json!([held("auto", 0)]),
                 1,
             ),
             // A task without earlier sessions isn't in the table.
             json!({"task": "plain", "variant": "search", "model": "m", "pass": true,
                 "behaviour": {"past_session_calls": 5}})
             .to_string(),
-            // A row from before changes and notes were kept.
+            // A row from before changes were kept.
             json!({"task": "old", "variant": "old", "model": "m", "pass": true,
-                "earlier": {"sessions": [{"trust": "plan", "outcome": {"notes_saved": 0}}]}})
+                "earlier": {"sessions": [{"trust": "plan", "outcome": {}}]}})
+            .to_string(),
+            // A row from a koda that kept notes still reads; its notes
+            // fields are left alone.
+            json!({"task": "two", "variant": "notes", "model": "m", "pass": true,
+                "config": {"past_sessions": "search"},
+                "behaviour": {"past_session_calls": 0},
+                "earlier": {"notes_saved": 2,
+                    "notes_at_start": [{"scope": "project", "file": "notes-at-start/-w-project/MEMORY.md"}],
+                    "sessions": [{"trust": "auto", "outcome": {"notes_saved": 1}, "changed": {"files": 0}},
+                                 {"trust": "auto", "outcome": {"notes_saved": 1}, "changed": {"files": 0}}]}})
             .to_string(),
         ]
         .join("\n");
@@ -1122,17 +1094,19 @@ mod tests {
         let md = render(&rows, &Value::Null, "x");
         assert!(md.contains("## Earlier sessions"), "{md}");
         assert!(
-            md.contains("| variant | model | search tools | earlier sessions | notes saved | started with notes | changed files | past-session calls | passed |"),
+            md.contains("| variant | model | search tools | earlier sessions | changed files | past-session calls | passed |"),
             "{md}"
         );
         for line in [
-            "| search | m | offered | plan | 0 | 0/2 | 0/3 | 3 in 1/2 | 1/2 |",
-            "| no-access | m | not offered | plan | 0 | 0/1 | 0/2 | 0 in 0/1 | 0/1 |",
-            "| notes-only | m | not offered | auto | 5 | 2/3 | 1/4 | 1 in 1/3 | 1/2 |",
-            "| old | m | - | plan | 0 | - | - | - | 1/1 |",
+            "| search | m | offered | plan | 0/3 | 3 in 1/2 | 1/2 |",
+            "| no-access | m | not offered | plan | 0/2 | 0 in 0/1 | 0/1 |",
+            "| files-only | m | not offered | auto | 1/4 | 1 in 1/3 | 1/2 |",
+            "| old | m | - | plan | - | - | 1/1 |",
+            "| notes | m | offered | auto | 0/2 | 0 in 0/1 | 1/1 |",
         ] {
             assert!(md.contains(line), "{line}\n{md}");
         }
+        assert!(!md.contains("notes saved"), "{md}");
         assert!(md.find("## Earlier sessions") < md.find("## Tool use").or(Some(usize::MAX)));
 
         let plain = vec![super::tests::row("t", "v", Some(true), 1)];

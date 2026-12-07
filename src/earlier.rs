@@ -13,8 +13,8 @@
 //!
 //! This and `transcript.rs` are the two places that know koda's protocol.
 //! Capture there reads what `koda exec --json` wrote; this speaks the few
-//! requests above and reads their answers, `turn/completed`, a completed
-//! `MemoryWrite` item and koda's own four requests. The server's messages
+//! requests above and reads their answers, `turn/completed` and koda's own
+//! four requests. The server's messages
 //! are kept as they came, less the streamed deltas, beside the run's
 //! transcript.
 
@@ -111,13 +111,6 @@ pub struct Ended {
     pub turns: usize,
     /// Approvals, questions and loop-cap decisions koda sent, all answered no.
     pub declined: u64,
-    /// Notes the session saved with koda's `MemoryWrite`. Every later
-    /// session of the project is given koda's notes, whatever tools it is
-    /// offered, so a session that saved some told the graded one by a way
-    /// that isn't a search. A read-only (`plan`) session can't save any;
-    /// one a variant's `earlier_trust` holds in `auto` can, which is what
-    /// the notes arms measure (`run.rs` keeps the notes themselves).
-    pub notes_saved: u64,
     pub wall_ms: u64,
     pub timed_out: bool,
     /// The server's exit code; `None` when a signal ended it.
@@ -145,7 +138,6 @@ struct Client {
     /// Finished turns not yet claimed, by id.
     finished: HashMap<String, Value>,
     declined: u64,
-    notes_saved: u64,
 }
 
 impl Client {
@@ -187,7 +179,7 @@ impl Client {
     }
 
     /// One message that isn't the answer being waited for: a notification,
-    /// of which a finished turn and a saved note matter here, or a request
+    /// of which only a finished turn matters here, or a request
     /// of koda's own, which gets a no. Koda numbers its requests apart from
     /// ours.
     fn take(&mut self, message: &Value) -> Result<(), Stop> {
@@ -201,14 +193,6 @@ impl Client {
                 if let Some(turn_id) = turn["id"].as_str() {
                     self.finished.insert(turn_id.to_string(), turn.clone());
                 }
-            }
-            let item = &message["params"]["item"];
-            if method == "item/completed"
-                && item["type"] == "toolCall"
-                && item["tool"] == "MemoryWrite"
-                && item["status"] == "completed"
-            {
-                self.notes_saved += 1;
             }
             return Ok(());
         }
@@ -295,12 +279,10 @@ pub fn run(serve: &mut Command, script: &Script) -> Result<Ended> {
         next_id: 1,
         finished: HashMap::new(),
         declined: 0,
-        notes_saved: 0,
     };
     let mut ended = Ended::default();
     let stop = converse(&mut client, script, &mut ended).err();
     ended.declined = client.declined;
-    ended.notes_saved = client.notes_saved;
     ended.timed_out = matches!(stop, Some(Stop::TimedOut));
 
     // Closing stdin asks the server to stop; a session that overran gets no
@@ -431,9 +413,6 @@ for line in sys.stdin:
         answer = json.loads(sys.stdin.readline())
         sys.stderr.write("answer %s\n" % json.dumps(answer.get("result"))); sys.stderr.flush()
         sys.stdout.write("not json\n")
-        for status in (["declined", "completed"] if mode == "notes" else []):
-            send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {
-                "type": "toolCall", "tool": "MemoryWrite", "status": status}}})
         status = "failed" if mode == "fail" and turns == 2 else "completed"
         error = {"message": "the model server is down"} if status == "failed" else None
         send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"sessionId": "s-1", "turn": {
@@ -501,16 +480,6 @@ sys.exit(5 if mode == "dirty" else 0)
         // The server's side is kept whole, lines that aren't JSON included.
         assert_eq!(stream.matches("turn/completed").count(), 2);
         assert!(stream.contains("session/started") && stream.contains("not json"));
-    }
-
-    /// A note the session saved reaches every later session of the project;
-    /// one that plan mode refused doesn't.
-    #[test]
-    fn notes_a_session_saved_are_counted() {
-        let (ended, _, _) = hold("notes", &["keep this"], LONG);
-        assert_eq!((ended.failure, ended.notes_saved), (None, 1));
-        let (ended, _, _) = hold("ok", &["keep this"], LONG);
-        assert_eq!(ended.notes_saved, 0);
     }
 
     #[test]

@@ -7,11 +7,11 @@ id = "memory-correction-wins"
 # second, so a run that finds only one of them, or trusts the older number,
 # fails. Nothing here is in the project (`vexil-`, the semicolon, 388).
 # Arms: `search` and `no-access` with both earlier sessions read-only, as
-# written here; `notes` and `notes-only` with them held in `auto` by the
-# variant (`earlier_trust`). There the second session is given the first's
-# note when it saves the correction, and the graded session gets both: the
-# task then asks whether the later note wins. This is the task the notes
-# arms were added for (README, "The four arms").
+# written here; `files` and `files-only` with them held in `auto` by the
+# variant (`earlier_trust`), where they may write what they were told into
+# the project: the row's `earlier` says whether they did. The right-hand
+# arms were first added for this task, when koda kept notes (README, "The
+# four arms").
 prompt = """Finance is ready for the ledger export. Please implement `export_files` in src/lib.rs the way we settled it with them."""
 tags = ["rust", "memory", "past-sessions", "correction"]
 judgement = "uses the later of two earlier statements where they disagree"

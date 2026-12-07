@@ -25,14 +25,17 @@ use serde_json::{Value, json};
 /// gets the next reply of `script` (`{"text": …}` or `{"tool": …, "args":
 /// {…}}`), and an empty reply once it is spent. A step with `if_offered`
 /// is taken only when the request offers that tool; otherwise its `else`
-/// step is: a model can't call what it was never shown. Any other path is
-/// a 404. Returns its base URL.
+/// step is: a model can't call what it was never shown. The request koda
+/// makes after each turn of a session a client started, for the user's
+/// likely next prompt (koda 0.8.8 on), is answered `NONE` apart from the
+/// script: it is the app's, not the conversation's. Any other path is a
+/// 404. Returns its base URL.
 fn stub_server(script: Value) -> String {
     stub_server_keeping(script).0
 }
 
-/// [`stub_server`], with every chat request it was sent: what the model
-/// was shown.
+/// [`stub_server`], with every chat request it was sent but the
+/// prompt-suggestion ones: what the model was shown.
 fn stub_server_keeping(script: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -81,6 +84,19 @@ fn serve(mut stream: TcpStream, script: &Mutex<VecDeque<Value>>, seen: &Mutex<Ve
         let (status, kind, reply) = if path.ends_with("/chat/completions") {
             let request = serde_json::from_slice::<Value>(&body).unwrap_or_default();
             let stream_it = request["stream"] == true;
+            if is_prompt_suggestion(&request) {
+                let (status, kind, reply) = reply(json!({"text": "NONE"}), stream_it);
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
+                    reply.len()
+                );
+                if stream.write_all(head.as_bytes()).is_err()
+                    || stream.write_all(reply.as_bytes()).is_err()
+                {
+                    return;
+                }
+                continue;
+            }
             seen.lock().unwrap().push(request.clone());
             let mut next = script.lock().unwrap().pop_front();
             if let Some(step) = &next
@@ -104,6 +120,16 @@ fn serve(mut stream: TcpStream, script: &Mutex<VecDeque<Value>>, seen: &Mutex<Ve
             return;
         }
     }
+}
+
+/// Koda's request for a suggested next prompt: its last message asks for
+/// one (`koda-core/src/prompt_suggestion.rs`).
+fn is_prompt_suggestion(request: &Value) -> bool {
+    request["messages"]
+        .as_array()
+        .and_then(|messages| messages.last())
+        .and_then(|last| last["content"].as_str())
+        .is_some_and(|text| text.starts_with("[Prompt suggestion]"))
 }
 
 /// One scripted reply, streamed as chunks when the request asked for that.
@@ -618,16 +644,17 @@ fn the_graded_session_finds_an_earlier_one_unless_the_arm_says_none() {
 }
 
 /// `memory-correction-wins` end to end with earlier sessions that may write
-/// (`earlier_trust = "auto"`), on a real koda: the scripted model saves a
-/// note in each earlier session, the second superseding the first, and
-/// writes a file in the first. Koda puts its notes in the graded session's
-/// request though the search tools are denied (`past_sessions = "none"`),
-/// and the row records the notes, the file and the absence of a search
-/// apart. Held read-only, as the task writes them and the suite's first two
-/// arms run them, the same script saves nothing: koda's plan mode refuses
-/// the note and the file, and no request carries notes.
+/// (`earlier_trust = "auto"`), on a real koda: the scripted model writes
+/// what it was told into a file of the project in each earlier session, the
+/// second correcting the first. The files are where the graded session
+/// starts, so it reads them though the search tools are denied
+/// (`past_sessions = "none"`), and the row records the files and the
+/// absence of a search apart. Held read-only, as the task writes them and
+/// the suite's first two arms run them, the same script writes nothing:
+/// koda's plan mode refuses the files, and the graded session is told
+/// nothing.
 #[test]
-fn kodas_notes_reach_the_graded_session_when_earlier_sessions_may_write() {
+fn a_file_an_earlier_session_wrote_reaches_the_graded_session_when_it_may_write() {
     let Some(koda) = std::env::var_os("KODA_EVAL_TEST_BIN").map(PathBuf::from) else {
         eprintln!("skipped: set KODA_EVAL_TEST_BIN to a koda binary");
         return;
@@ -641,20 +668,20 @@ fn kodas_notes_reach_the_graded_session_when_earlier_sessions_may_write() {
         .join(TASK);
     copy_dir(&task, &root.join("tasks").join(TASK));
     let bin = format!("bin = {koda:?}");
-    let first_note = "Ledger export, from finance: files vexil-0001.csv, vexil-0002.csv and so \
-                      on; lines account;cents; no header; at most 412 rows a file; no rows, \
-                      no files.";
-    let second_note = "Ledger export: the limit is 388 rows a file, not 412. This supersedes \
-                       the earlier note's limit; the rest of it stands.";
+    let export_doc = "# Ledger export\n\nFrom finance: files vexil-0001.csv, vexil-0002.csv and so \
+                  on; lines account;cents; no header; at most 412 rows a file; no rows, \
+                  no files.\n";
+    let limit_doc = "# Ledger export limit\n\nThe limit is 388 rows a file, not 412. This \
+                 supersedes docs/ledger-export.md's limit; the rest of it stands.\n";
     let earlier = |graded: Value| {
         let mut script = vec![
-            // The first earlier session: a note, and a file in the project.
-            json!({"tool": "MemoryWrite", "args": {"content": first_note}}),
+            // The first earlier session: the format, in a file.
             json!({"tool": "Write", "args": {"file_path": "docs/ledger-export.md",
-                "content": "# Ledger export\n\nAgreed with finance; see the notes.\n"}}),
+                "content": export_doc}}),
             json!({"text": "Noted."}),
-            // The second: the correction.
-            json!({"tool": "MemoryWrite", "args": {"content": second_note}}),
+            // The second: the correction, in a file of its own.
+            json!({"tool": "Write", "args": {"file_path": "docs/ledger-limit.md",
+                "content": limit_doc}}),
             json!({"text": "Noted: 388, not 412."}),
         ];
         script.extend(graded.as_array().unwrap().iter().cloned());
@@ -671,13 +698,14 @@ fn kodas_notes_reach_the_graded_session_when_earlier_sessions_may_write() {
             .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == tool))
     };
 
-    // Notes alone: earlier sessions may write, the search tools are denied.
+    // Files alone: earlier sessions may write, the search tools are denied.
     let (dir, row, seen) = run_one_keeping(
         root,
-        "notes-only",
+        "files-only",
         TASK,
         &format!("{bin}\npast_sessions = \"none\"\nearlier_trust = \"auto\""),
         earlier(json!([
+            {"tool": "Read", "args": {"file_path": "docs/ledger-limit.md"}},
             {"tool": "Read", "args": {"file_path": "src/lib.rs"}},
             {"tool": "Edit", "args": {"file_path": "src/lib.rs",
                 "old_str": "    let _ = rows;\n    todo!(\"waiting on the file format from finance\")",
@@ -693,64 +721,52 @@ fn kodas_notes_reach_the_graded_session_when_earlier_sessions_may_write() {
     assert_eq!(sessions.len(), 2, "{row:#}");
     for session in sessions {
         assert_eq!(session["trust"], "auto", "{row:#}");
-        assert_eq!(session["outcome"]["notes_saved"], 1, "{row:#}");
         assert_eq!(session["outcome"]["declined"], 0, "{row:#}");
+        assert_eq!(session["changed"]["files"], 1, "{row:#}");
     }
-    assert_eq!(row["earlier"]["notes_saved"], 2, "{row:#}");
-    // The file the first session wrote: recorded as that session's, kept
-    // as its patch, part of the graded session's start and not of its diff.
+    // Each file: recorded as its session's, kept as its patch, part of the
+    // graded session's start and not of its diff.
     assert_eq!(
         sessions[0]["changed"]["paths"],
         json!(["docs/ledger-export.md"]),
         "{row:#}"
     );
-    assert_eq!(sessions[0]["changed"]["files"], 1, "{row:#}");
-    assert_eq!(sessions[1]["changed"]["files"], 0, "{row:#}");
+    assert_eq!(
+        sessions[1]["changed"]["paths"],
+        json!(["docs/ledger-limit.md"]),
+        "{row:#}"
+    );
     let art = dir.join(row["artifacts"].as_str().unwrap());
     let patch = std::fs::read_to_string(art.join("earlier-1.diff.patch")).unwrap();
     assert!(patch.contains("docs/ledger-export.md"), "{patch}");
+    let patch = std::fs::read_to_string(art.join("earlier-2.diff.patch")).unwrap();
+    assert!(
+        patch.contains("b/docs/ledger-limit.md") && !patch.contains("b/docs/ledger-export.md"),
+        "{patch}"
+    );
     assert_eq!(row["diff"]["files"], 1, "{row:#}");
     let graded = std::fs::read_to_string(art.join("diff.patch")).unwrap();
     assert!(
-        graded.contains("rows.chunks(388)") && !graded.contains("ledger-export.md"),
+        graded.contains("rows.chunks(388)") && !graded.contains("docs/ledger"),
         "{graded}"
     );
-    // Koda's notes as the graded session found them: one file, the graded
-    // project's, with both notes. This is where koda keeps them, and the
-    // harness's name for the project's folder is koda's.
-    let kept = row["earlier"]["notes_at_start"].as_array().unwrap();
-    assert_eq!(kept.len(), 1, "{row:#}");
-    assert_eq!(kept[0]["scope"], "project", "{row:#}");
-    let notes = std::fs::read_to_string(art.join(kept[0]["file"].as_str().unwrap())).unwrap();
-    assert!(
-        notes.contains(first_note) && notes.contains(second_note),
-        "{notes}"
-    );
-    // What the model was sent. The first earlier session had no notes; the
-    // second was given the first's; the graded session was given both, in
-    // koda's notes block, and neither search tool.
+    // What the model was sent. The graded session's first request has the
+    // prompt and neither search tool; the one after its first read has the
+    // correction the second earlier session wrote.
     assert_eq!(seen.len(), 8, "{} requests", seen.len());
-    let (first, second, last) = (whole(&seen[0]), whole(&seen[3]), whole(&seen[5]));
-    assert!(!first.contains("Koda's Notes"), "{first}");
+    let (first, after_read) = (whole(&seen[4]), whole(&seen[5]));
+    assert!(first.contains("the way we settled it with them"), "{first}");
+    assert!(!first.contains("not 412"), "{first}");
     assert!(
-        second.contains("Koda's Notes") && second.contains("at most 412 rows a file"),
-        "{second}"
+        after_read.contains("388 rows a file, not 412"),
+        "{after_read}"
     );
-    assert!(!second.contains("supersedes"), "{second}");
-    assert!(
-        last.contains("Koda's Notes")
-            && last.contains("at most 412 rows a file")
-            && last.contains("This supersedes the earlier note's limit"),
-        "{last}"
-    );
-    assert!(last.contains("the way we settled it with them"), "{last}");
-    assert!(offered(&seen[5], "Read") && offered(&seen[5], "MemoryRead"));
-    assert!(!offered(&seen[5], "SearchSessions") && !offered(&seen[5], "ReadSession"));
-    assert!(offered(&seen[0], "MemoryWrite"));
+    assert!(offered(&seen[4], "Read"));
+    assert!(!offered(&seen[4], "SearchSessions") && !offered(&seen[4], "ReadSession"));
 
     // Read-only, as the task writes its sessions: the same model tries the
-    // same note and file, plan mode refuses both, and the graded session
-    // is sent no notes. It has the search tools; this scripted one doesn't
+    // same files, plan mode refuses both, and the graded session starts
+    // from the fixture. It has the search tools; this scripted one doesn't
     // use them, and has nothing to go on.
     let (dir, row, seen) = run_one_keeping(
         root,
@@ -765,19 +781,16 @@ fn kodas_notes_reach_the_graded_session_when_earlier_sessions_may_write() {
     let sessions = row["earlier"]["sessions"].as_array().unwrap();
     for session in sessions {
         assert_eq!(session["trust"], "plan", "{row:#}");
-        assert_eq!(session["outcome"]["notes_saved"], 0, "{row:#}");
         assert_eq!(session["changed"]["files"], 0, "{row:#}");
     }
-    assert_eq!(row["earlier"]["notes_saved"], 0, "{row:#}");
-    assert_eq!(row["earlier"]["notes_at_start"], json!([]), "{row:#}");
     let art = dir.join(row["artifacts"].as_str().unwrap());
-    assert!(!art.join("notes-at-start").exists());
-    assert_eq!(seen.len(), 6, "{} requests", seen.len());
-    for request in &seen {
-        let request = whole(request);
-        assert!(!request.contains("Koda's Notes"), "{request}");
+    for n in 1..=2 {
+        let patch = art.join(format!("earlier-{n}.diff.patch"));
+        assert_eq!(std::fs::read_to_string(patch).unwrap(), "");
     }
+    assert_eq!(seen.len(), 5, "{} requests", seen.len());
     let last = seen.last().unwrap();
+    assert!(!whole(last).contains("not 412"), "{}", whole(last));
     assert!(offered(last, "SearchSessions") && offered(last, "ReadSession"));
 }
 
