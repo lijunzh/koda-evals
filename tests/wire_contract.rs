@@ -169,14 +169,15 @@ const CAPTURED_08: &str = concat!(
 #[test]
 fn a_koda_exec_run_is_graded_from_its_protocol() {
     for (captured, version, koda, api_calls) in [
-        // Each build was captured before its version bump, so it names the
-        // release before. The 0.8 capture makes one more model call: since
+        // The older builds were captured before their version bumps, so each
+        // names the release before; the 0.8 capture is from koda `main`
+        // after 0.9.0 (254a88c). It makes one more model call: since
         // koda #2028 the session's pinned 12,000-token window reaches the
         // explore agent, which compacts once after reading the long note.
         (CAPTURED_V2, Some(2), "0.6.4", 18),
         (CAPTURED_V3, Some(3), "0.7.12", 18),
         (CAPTURED_V4, Some(4), "0.7.13", 18),
-        (CAPTURED_08, None, "0.8.9", 19),
+        (CAPTURED_08, None, "0.9.0", 19),
     ] {
         graded_from_protocol(captured, version, koda, api_calls);
     }

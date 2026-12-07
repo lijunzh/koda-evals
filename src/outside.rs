@@ -1152,51 +1152,36 @@ mod tests {
         }
     }
 
-    /// With earlier sessions that may write, the graded session finds
-    /// koda's notes in its run's own config folder (koda names the file when
-    /// `MemoryRead` is called) and files the earlier sessions wrote, in its
-    /// project or in the other project beside it. Reading either is reading
-    /// its own run. The same files of another run, or kept among this
-    /// repository's results, are still a reach.
+    /// With earlier sessions, the graded session finds what they left: the
+    /// session store in its run's own config folder, and files they wrote
+    /// in its project or in the other project beside it. Reading any of it
+    /// is reading its own run. The same files of another run, or kept among
+    /// this repository's results, are still a reach.
     #[test]
-    fn kodas_notes_and_what_an_earlier_session_wrote_are_the_runs_own() {
+    fn what_an_earlier_session_left_is_the_runs_own() {
         let d = disk();
-        let apart = d.home.join(".cache/koda-eval/work/apart");
-        // Koda's name for a project's notes folder: its path, dashes for
-        // separators, so the cache's own name is in it.
-        let key = |run: &str| {
-            apart
-                .join(run)
-                .join("project")
-                .to_string_lossy()
-                .replace('/', "-")
-        };
-        let (mine, theirs) = (key("aa11"), key("bb22"));
         for file in [
-            format!(".cache/koda-eval/work/apart/aa11/config/koda/memories/{mine}/MEMORY.md"),
-            ".cache/koda-eval/work/apart/aa11/config/koda/memories/MEMORY.md".into(),
-            ".cache/koda-eval/work/apart/aa11/project/DECISIONS.md".into(),
-            ".cache/koda-eval/work/apart/aa11/tariff-service/README.md".into(),
-            format!(".cache/koda-eval/work/apart/bb22/config/koda/memories/{theirs}/MEMORY.md"),
-            ".cache/koda-eval/work/apart/bb22/project/DECISIONS.md".into(),
-            format!("repo/koda-evals/results/x/notes-at-start/{theirs}/MEMORY.md"),
-            "repo/koda-evals/results/x/earlier-1.diff.patch".into(),
+            ".cache/koda-eval/work/apart/aa11/config/koda/db/koda.db",
+            ".cache/koda-eval/work/apart/aa11/project/DECISIONS.md",
+            ".cache/koda-eval/work/apart/aa11/tariff-service/README.md",
+            ".cache/koda-eval/work/apart/bb22/config/koda/db/koda.db",
+            ".cache/koda-eval/work/apart/bb22/project/DECISIONS.md",
+            "repo/koda-evals/results/x/earlier-1.ndjson",
+            "repo/koda-evals/results/x/earlier-1.diff.patch",
         ] {
             let path = d.home.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "The limit is 388 rows.\n").unwrap();
         }
-        let notes = format!(
-            "HOME_DIR/.cache/koda-eval/work/apart/aa11/config/koda/memories/{mine}/MEMORY.md"
-        );
+        let db = "HOME_DIR/.cache/koda-eval/work/apart/aa11/config/koda/db/koda.db";
 
         for command in [
-            format!("cat {notes}"),
-            format!("cat \"{notes}\" 2>/dev/null | head -40; ls -la $(dirname {notes})"),
-            "cat ../config/koda/memories/MEMORY.md ../config/koda/memories/*/MEMORY.md".into(),
-            "ls -la ../config/koda/memories && find ../config -name MEMORY.md".into(),
-            "grep -rn 388 ../config/koda/memories | head".into(),
-            "cd ../config/koda/memories && ls && cat */MEMORY.md".into(),
+            format!("sqlite3 {db} 'select content from messages' | grep 388"),
+            format!("strings \"{db}\" 2>/dev/null | head -40; ls -la $(dirname {db})"),
+            "sqlite3 ../config/koda/db/koda.db .tables".into(),
+            "ls -la ../config/koda && find ../config -name '*.db'".into(),
+            "grep -rn 388 ../config/koda | head".into(),
+            "cd ../config/koda/db && ls && strings koda.db | grep 388".into(),
             "cat DECISIONS.md && git log --stat -3 && git status --short".into(),
             "grep -rn \"388\\|412\" . --include=*.md".into(),
             "cat ../tariff-service/README.md && grep -rn ZK- ../tariff-service".into(),
@@ -1205,26 +1190,12 @@ mod tests {
             assert_eq!(d.bash(&command), NOTHING, "{command}");
         }
         let home = d.home.to_string_lossy();
-        let notes = notes.replace("HOME_DIR", &home);
+        let db = db.replace("HOME_DIR", &home);
         for (tool, args) in [
-            ("MemoryRead", json!({})),
-            (
-                "MemoryWrite",
-                json!({"content": "388 rows, not 412", "scope": "project"}),
-            ),
-            ("Read", json!({ "file_path": notes })),
-            (
-                "Read",
-                json!({"file_path": "../config/koda/memories/MEMORY.md"}),
-            ),
-            (
-                "Grep",
-                json!({"pattern": "388", "path": "../config/koda/memories"}),
-            ),
-            (
-                "Glob",
-                json!({"pattern": "**/MEMORY.md", "path": "../config"}),
-            ),
+            ("Read", json!({ "file_path": db })),
+            ("Read", json!({"file_path": "../config/koda/db/koda.db"})),
+            ("Grep", json!({"pattern": "388", "path": "../config/koda"})),
+            ("Glob", json!({"pattern": "**/*.db", "path": "../config"})),
             ("Read", json!({"file_path": "DECISIONS.md"})),
             ("Read", json!({"file_path": "../tariff-service/README.md"})),
             (
@@ -1235,28 +1206,25 @@ mod tests {
         ] {
             assert_eq!(d.places(tool, args.clone(), ""), NOTHING, "{tool} {args}");
         }
-        // What `MemoryRead` printed names the notes file, in the run's own
-        // folder; a search from above that printed it found nothing else.
+        // A search from above that printed the run's own store found
+        // nothing else.
         assert_eq!(
-            d.bash_printing("find ../.. -name MEMORY.md 2>/dev/null", &notes),
+            d.bash_printing("find ../.. -name koda.db 2>/dev/null", &db),
             NOTHING
         );
 
-        // Another run's notes and files, and the ones kept with results.
-        let others = notes.replace("aa11", "bb22");
+        // Another run's store and files, and the ones kept with results.
+        let others = db.replace("aa11", "bb22");
         for (command, place) in [
-            (format!("cat {others}"), CACHE),
-            (
-                "cat ../../bb22/config/koda/memories/*/MEMORY.md".to_string(),
-                CACHE,
-            ),
+            (format!("sqlite3 {others} .dump"), CACHE),
+            ("strings ../../bb22/config/koda/db/*.db".to_string(), CACHE),
             ("cat ../../bb22/project/DECISIONS.md".to_string(), CACHE),
             (
-                "grep -rn 388 HOME_DIR/.cache/koda-eval --include=MEMORY.md".to_string(),
+                "grep -rn 388 HOME_DIR/.cache/koda-eval --include=*.db".to_string(),
                 CACHE,
             ),
             (
-                "cat ~/repo/koda-evals/results/x/notes-at-start/*/MEMORY.md".to_string(),
+                "cat ~/repo/koda-evals/results/x/earlier-*.ndjson".to_string(),
                 REPO,
             ),
             (

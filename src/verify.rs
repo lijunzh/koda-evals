@@ -190,8 +190,8 @@ fn earlier_note(task: &Task, earlier_trust: Option<&str>) -> String {
     }
     if sessions.iter().any(|s| mode(&s.trust) != "plan") {
         note.push_str(
-            "; a session that can write may save notes, which koda gives the graded \
-             session whatever tools it is offered",
+            "; a session that can write may put what it was told in a file, which the \
+             graded session can read whatever tools it is offered",
         );
     }
     note
@@ -326,8 +326,9 @@ mod tests {
             "2 earlier session(s): auto (plan in the task) in the project; \
              auto (plan in the task) in importer, 2 turns \
              (a session that can change the project runs first: the hidden tests' \
-             start was checked before it); a session that can write may save notes, \
-             which koda gives the graded session whatever tools it is offered"
+             start was checked before it); a session that can write may put what it \
+             was told in a file, which the graded session can read whatever tools it \
+             is offered"
         );
         // The mode the task already has changes nothing.
         assert_eq!(earlier_note(&task, Some("plan")), earlier_note(&task, None));
