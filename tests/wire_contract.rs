@@ -171,7 +171,7 @@ fn a_koda_exec_run_is_graded_from_its_protocol() {
     for (captured, version, koda, api_calls) in [
         // The older builds were captured before their version bumps, so each
         // names the release before; the 0.8 capture is from koda `main`
-        // after 0.9.0 (254a88c). It makes one more model call: since
+        // after 0.9.0 (773a5df). It makes one more model call: since
         // koda #2028 the session's pinned 12,000-token window reaches the
         // explore agent, which compacts once after reading the long note.
         (CAPTURED_V2, Some(2), "0.6.4", 18),
