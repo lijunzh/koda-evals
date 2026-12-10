@@ -1,0 +1,569 @@
+#!/usr/bin/env python3
+"""Check that each request koda sends starts with the one before it.
+
+A provider's prompt cache, and a local server's, reuses only an identical
+start of the request: the tools, then the system prompt, then the messages in
+order. A change early in a request makes the provider read everything after
+it again. This runs koda through a few short sessions against a local stub
+that plays the model, records every main-loop request, and says for each one
+whether it extends the request before it and, if not, which part changed
+first and how much of the earlier request is still a shared start.
+
+    bin/koda-prefix-check ~/repo/koda/target/debug/koda
+    bin/koda-prefix-check <koda> --wire anthropic --only skill-activated --show
+    bin/koda-prefix-check <koda> --keep /tmp/prefix
+
+Each scenario is one session of several turns (`koda exec`, then `koda exec
+resume`) with one event in the middle:
+
+- baseline: nothing happens. Every request must extend the one before; the
+  script exits 1 if one doesn't, since then the check itself can't be read.
+- skill-activated: the model calls ActivateSkill for a built-in skill that
+  names its tools.
+- skill-mentioned: the user's prompt names that skill as `$debug`.
+- plan-switch: two turns in Plan between turns in Auto.
+- instructions-edited: the folder's AGENTS.md changes between two turns.
+- mcp-from-start: an MCP server is configured for the whole session.
+- mcp-added: an MCP server is configured between two turns.
+
+Both request shapes are checked: the Anthropic Messages API (tools, system,
+messages) and an OpenAI-compatible server (tools, then messages with the
+system prompt first), which is what a local model gets. On the Anthropic
+shape, tools sent with `defer_loading` are left out of the comparison, as the
+API leaves them out of the cached prefix.
+
+Prompt text is printed only with --show, which adds the text around the first
+difference. Nothing leaves the machine: koda runs under sandbox-exec with
+network only to localhost, a placeholder API key and an empty home. No model
+is called, so it costs nothing. macOS only.
+"""
+
+import argparse
+import http.server
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+SANDBOX = """(version 1)
+(allow default)
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:*"))
+(allow network-outbound (remote unix-socket))
+"""
+
+SKILL = "debug"
+
+# A stdio MCP server with two tools and server instructions.
+MCP_SERVER = r'''
+import json, sys
+TOOLS = [
+    {"name": "lookup", "description": "Look up a demo record by its id.",
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
+    {"name": "count", "description": "Count the demo records.",
+     "inputSchema": {"type": "object", "properties": {}}},
+]
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    m = json.loads(line)
+    if m.get("id") is None:
+        continue
+    method = m.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": m.get("params", {}).get("protocolVersion", "2025-06-18"),
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "demo", "version": "1"},
+                  "instructions": "Use the demo tools for questions about demo records."}
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "ping":
+        result = {}
+    else:
+        print(json.dumps({"jsonrpc": "2.0", "id": m["id"],
+                          "error": {"code": -32601, "message": "not supported"}}), flush=True)
+        continue
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": result}), flush=True)
+'''
+
+
+# --- the scenarios ------------------------------------------------------
+
+def tool(name, **args):
+    return ("tool", name, args)
+
+
+def say(text):
+    return ("text", text)
+
+
+READ = tool("Read", file_path="README.md")
+LS = tool("Bash", command="ls", description="List files")
+
+
+def edit_instructions(ctx):
+    path = ctx["project"] / "AGENTS.md"
+    path.write_text(path.read_text() + "\nPrefer short functions.\n")
+
+
+def add_mcp_server(ctx):
+    server = ctx["root"] / "mcp_server.py"
+    server.write_text(MCP_SERVER)
+    config = ctx["home"] / ".config/koda/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    old = config.read_text() if config.exists() else ""
+    config.write_text(old + f'\n[mcp_servers.demo]\ncommand = {json.dumps(sys.executable)}\n'
+                            f'args = [{json.dumps(str(server))}]\n')
+
+
+# A turn is (prompt, mode, what to do first, the label for the report).
+SCENARIOS = [
+    {
+        "name": "baseline",
+        "turns": [("Read README.md, then list the files here.", "auto", None, None),
+                  ("Thanks. Now say it in one line.", "auto", None, None),
+                  ("And once more.", "auto", None, None)],
+        "replies": [READ, LS, say("One README."), say("A README."), say("A README, again.")],
+    },
+    {
+        "name": "skill-activated",
+        "turns": [("Find out why the build fails.", "auto", None, None),
+                  ("Thanks. What did you find?", "auto", None, None),
+                  ("Anything else?", "auto", None, None)],
+        "replies": [READ, tool("ActivateSkill", skill_name=SKILL), READ, say("Nothing fails."),
+                    say("Nothing."), say("No.")],
+    },
+    {
+        "name": "skill-mentioned",
+        "turns": [(f"${SKILL} why does the build fail?", "auto", None, None),
+                  ("Thanks. What did you find?", "auto", None, None),
+                  ("Anything else?", "auto", None, None)],
+        "replies": [READ, LS, say("Nothing fails."), say("Nothing."), say("No.")],
+    },
+    {
+        "name": "plan-switch",
+        "turns": [("Read README.md.", "auto", None, None),
+                  ("What would you change?", "plan", None, "mode: auto -> plan"),
+                  ("Say more.", "plan", None, None),
+                  ("Go ahead: list the files.", "auto", None, "mode: plan -> auto"),
+                  ("Thanks.", "auto", None, None)],
+        "replies": [READ, say("Read it."), say("The title."), say("Its wording."), LS,
+                    say("One README."), say("Welcome.")],
+    },
+    {
+        "name": "instructions-edited",
+        "turns": [("Read README.md.", "auto", None, None),
+                  ("Thanks. Now say it in one line.", "auto", edit_instructions, "AGENTS.md edited"),
+                  ("And once more.", "auto", None, None)],
+        "replies": [READ, say("Read it."), say("A README."), say("A README, again.")],
+    },
+    {
+        "name": "mcp-from-start",
+        "setup": add_mcp_server,
+        "turns": [("Read README.md, then list the files here.", "auto", None, None),
+                  ("Thanks. Now say it in one line.", "auto", None, None),
+                  ("And once more.", "auto", None, None)],
+        "replies": [READ, LS, say("One README."), say("A README."), say("A README, again.")],
+    },
+    {
+        "name": "mcp-added",
+        "turns": [("Read README.md.", "auto", None, None),
+                  ("Thanks. Now say it in one line.", "auto", add_mcp_server, "MCP server configured"),
+                  ("And once more.", "auto", None, None)],
+        "replies": [READ, say("Read it."), say("A README."), say("A README, again.")],
+    },
+]
+
+
+# --- the two request shapes ---------------------------------------------
+
+def strip_cache(value):
+    """`value` without cache_control, and with a string message content as
+    the one text block the API reads it as."""
+    if isinstance(value, dict):
+        if isinstance(value.get("content"), str) and "role" in value:
+            value = dict(value, content=[{"type": "text", "text": value["content"]}])
+        return {k: strip_cache(v) for k, v in value.items() if k != "cache_control"}
+    if isinstance(value, list):
+        return [strip_cache(v) for v in value]
+    return value
+
+
+def dump(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+class Anthropic:
+    name = "anthropic"
+
+    def __init__(self, model):
+        self.model = model
+
+    def args(self, url):
+        return ["--provider", "anthropic", "--model", self.model, "--base-url", url]
+
+    def env(self):
+        return {"ANTHROPIC_API_KEY": "sk-ant-stub"}
+
+    def is_main(self, path, body):
+        return (path.split("?")[0] == "/v1/messages" and isinstance(body, dict)
+                and bool(body.get("stream")) and bool(body.get("tools")))
+
+    def reply(self, block, n, body):
+        events = [{"type": "message_start", "message": {
+            "id": f"msg_{n}", "type": "message", "role": "assistant", "model": body.get("model"),
+            "content": [], "stop_reason": None, "stop_sequence": None,
+            "usage": {"input_tokens": 100, "output_tokens": 0}}}]
+        if block[0] == "text":
+            stop = "end_turn"
+            events += [
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": block[1]}},
+            ]
+        else:
+            stop = "tool_use"
+            events += [
+                {"type": "content_block_start", "index": 0, "content_block": {
+                    "type": "tool_use", "id": f"toolu_{n}", "name": block[1], "input": {}}},
+                {"type": "content_block_delta", "index": 0,
+                 "delta": {"type": "input_json_delta", "partial_json": json.dumps(block[2])}},
+            ]
+        events += [
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
+             "usage": {"output_tokens": 10}},
+            {"type": "message_stop"},
+        ]
+        return 200, "text/event-stream", "".join(
+            f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+
+    def other(self, path, body):
+        if not path.startswith("/v1/messages") or "count_tokens" in path:
+            return 404, "application/json", json.dumps(
+                {"type": "error", "error": {"type": "not_found_error", "message": "stub"}})
+        if body.get("stream"):
+            return self.reply(say("ok"), "side", body)
+        return 200, "application/json", json.dumps({
+            "id": "msg_side", "type": "message", "role": "assistant", "model": body.get("model"),
+            "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}})
+
+    def get(self, path):
+        path = path.split("?")[0]
+        if path.startswith("/v1/models/"):
+            model = path.rsplit("/", 1)[1]
+            return 200, "application/json", json.dumps({
+                "type": "model", "id": model, "display_name": model,
+                "created_at": "2026-09-21T00:00:00Z",
+                "max_input_tokens": 1000000, "max_tokens": 128000})
+        return 404, "application/json", json.dumps(
+            {"type": "error", "error": {"type": "not_found_error", "message": "stub"}})
+
+    def parts(self, body):
+        """The request in the order the API caches it: tools, system, messages."""
+        upfront = [t for t in body.get("tools", []) if not t.get("defer_loading")]
+        parts = [("tools", dump(strip_cache(upfront))), ("system", dump(strip_cache(body.get("system"))))]
+        for i, m in enumerate(strip_cache(body["messages"])):
+            parts.append((f"messages[{i}] ({m['role']})", dump(m)))
+        return parts
+
+    def tool_names(self, body):
+        return [t.get("name", t.get("type")) for t in body.get("tools", []) if not t.get("defer_loading")]
+
+    def deferred(self, body):
+        return [t["name"] for t in body.get("tools", []) if t.get("defer_loading")]
+
+
+class OpenAI:
+    name = "openai"
+
+    def __init__(self, _model):
+        pass
+
+    def args(self, url):
+        return ["--provider", "lmstudio", "--model", "stub", "--base-url", url]
+
+    def env(self):
+        return {}
+
+    def is_main(self, path, body):
+        return (path.split("?")[0].endswith("/chat/completions") and isinstance(body, dict)
+                and bool(body.get("stream")) and bool(body.get("tools")))
+
+    def reply(self, block, n, _body):
+        if block[0] == "text":
+            chunks = [{"choices": [{"delta": {"content": block[1]}}]},
+                      {"choices": [{"delta": {}, "finish_reason": "stop"}]}]
+        else:
+            call = {"index": 0, "id": f"call_{n}", "type": "function",
+                    "function": {"name": block[1], "arguments": json.dumps(block[2])}}
+            chunks = [{"choices": [{"delta": {"tool_calls": [call]}}]},
+                      {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}]
+        chunks.append({"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 10}})
+        return 200, "text/event-stream", "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+
+    def other(self, path, body):
+        if not path.split("?")[0].endswith("/chat/completions"):
+            return 404, "text/plain", ""
+        if body.get("stream"):
+            return self.reply(say("ok"), "side", body)
+        return 200, "application/json", json.dumps({
+            "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+
+    def get(self, _path):
+        return 404, "text/plain", ""
+
+    def parts(self, body):
+        """Tools first, as a local chat template renders them, then the
+        messages, the system prompt among them."""
+        parts = [("tools", dump(body.get("tools", [])))]
+        for i, m in enumerate(body["messages"]):
+            parts.append((f"messages[{i}] ({m['role']})", dump(m)))
+        return parts
+
+    def tool_names(self, body):
+        return [t.get("function", {}).get("name") for t in body.get("tools", [])]
+
+    def deferred(self, _body):
+        return []
+
+
+class Stub:
+    def __init__(self, wire, replies):
+        self.wire = wire
+        self.replies = list(replies)
+        self.main = []
+        self.sent = []
+        self.lock = threading.Lock()
+
+    def serve(self):
+        stub = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("content-length", 0)))
+                body = json.loads(raw or b"null")
+                with stub.lock:
+                    main = stub.wire.is_main(self.path, body)
+                    if main:
+                        n = len(stub.main)
+                        stub.main.append(body)
+                        block = stub.replies[n] if n < len(stub.replies) else say("Done.")
+                        stub.sent.append(block)
+                self.send(*(stub.wire.reply(block, n, body) if main else stub.wire.other(self.path, body)))
+
+            def do_GET(self):
+                self.send(*stub.wire.get(self.path))
+
+            def send(self, status, kind, body):
+                data = body.encode()
+                self.send_response(status)
+                self.send_header("content-type", kind)
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+
+# --- running koda -------------------------------------------------------
+
+def run(argv, cwd, env, profile):
+    out = subprocess.run(["sandbox-exec", "-f", str(profile), *argv], cwd=cwd, env=env,
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+    if out.returncode:
+        raise RuntimeError(f"koda exited {out.returncode}: {out.stderr[-1500:]}")
+    return out.stdout
+
+
+def play(koda, wire, scenario, root, profile):
+    """Run `scenario`; the main-loop requests, the reply each got, and a
+    note for the first request of each labelled turn."""
+    home = root / "home"
+    home.mkdir()
+    project = root / "project"
+    project.mkdir()
+    (project / "README.md").write_text("# demo\n\nA project with one file.\n")
+    (project / "AGENTS.md").write_text("# demo\n\nIndent with tabs.\n")
+    subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+    ctx = {"root": root, "home": home, "project": project}
+    if scenario.get("setup"):
+        scenario["setup"](ctx)
+    stub = Stub(wire, scenario["replies"])
+    server = stub.serve()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+           "XDG_DATA_HOME": str(home / ".local/share"), "XDG_STATE_HOME": str(home / ".local/state"),
+           **wire.env()}
+    notes = {}
+    session = None
+    try:
+        for prompt, mode, before, label in scenario["turns"]:
+            if before:
+                before(ctx)
+            if label:
+                notes[len(stub.main)] = label
+            common = ["--json", "--mode", mode, *wire.args(url), "--project-root", str(project)]
+            if session is None:
+                out = run([koda, "exec", prompt, *common], project, env, profile)
+                session = next(json.loads(line)["params"]["sessionId"] for line in out.splitlines()
+                               if '"exec/summary"' in line)
+            else:
+                run([koda, "exec", "resume", session, prompt, *common], project, env, profile)
+    finally:
+        server.shutdown()
+    return stub.main, stub.sent, notes
+
+
+# --- the report ---------------------------------------------------------
+
+def shared(a, b):
+    """How many leading characters `a` and `b` have in common."""
+    n = min(len(a), len(b))
+    lo, hi = 0, n
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if a[:mid] == b[:mid]:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def compare(wire, prev, cur, show):
+    """None if `cur` extends `prev`; otherwise what changed first, what of
+    `prev` is read again, and the text around the difference."""
+    pp, cp = wire.parts(prev), wire.parts(cur)
+    for i, (label, text) in enumerate(pp):
+        other = cp[i][1] if i < len(cp) else None
+        if text == other:
+            continue
+        at = shared(text, other) if other is not None else 0
+        if other is None:
+            what = f"{label} dropped"
+        elif label == "tools":
+            before, after = wire.tool_names(prev), wire.tool_names(cur)
+            gone = [t for t in before if t not in after]
+            new = [t for t in after if t not in before]
+            what = f"tools changed ({len(before)} -> {len(after)}"
+            what += ("; gone: " + " ".join(gone) if gone else "") + ("; new: " + " ".join(new) if new else "") + ")"
+        else:
+            what = f"{label} changed (at character {at:,} of {len(text):,}; now {len(other):,})"
+        # What a prefix cache no longer covers: the rest of this part and
+        # every part after it, however long the session has grown.
+        part = label.split(" ")[0]
+        kept = [name.split(" ")[0] for name, _ in pp[:i]]
+        if at:
+            kept.append(f"{at:,} characters of {part}")
+        again = [] if part.startswith("messages") else [f"the rest of {part}" if at else part]
+        again += [name for name, _ in pp[i + 1:] if not name.startswith("messages")]
+        total = sum(1 for name, _ in pp if name.startswith("messages"))
+        messages = sum(1 for name, _ in pp[i:] if name.startswith("messages"))
+        if messages:
+            again.append(f"all {total} messages" if messages == total else f"the last {messages} of {total} messages")
+        lost = sum(len(t) for _, t in pp[i:]) - at
+        whole = sum(len(t) for _, t in pp)
+        cost = (f"kept: {', '.join(kept) or 'nothing'}; read again: {', '.join(again)} "
+                f"({lost:,} of {whole:,} characters in this short session)")
+        extra = ""
+        if show and other is not None:
+            extra = (f"      before: ...{text[max(0, at - 60):at + 100]!r}\n"
+                     f"      after:  ...{other[max(0, at - 60):at + 100]!r}")
+        return what, cost, extra
+    return None
+
+
+def describe(block):
+    return f"{block[1]}({', '.join(f'{k}={v}' for k, v in block[2].items())})" if block[0] == "tool" else "text"
+
+
+def report(wire, scenario, requests, sent, notes, show):
+    print(f"\n== {scenario['name']} ({wire.name}): {len(requests)} requests")
+    breaks = 0
+    for i in range(1, len(requests)):
+        note = notes.get(i)
+        if not note and sent[i - 1][0] == "tool" and sent[i - 1][1] == "ActivateSkill":
+            note = f"after {describe(sent[i - 1])}"
+        tag = f"  [{note}]" if note else ""
+        result = compare(wire, requests[i - 1], requests[i], show)
+        if result is None:
+            print(f"  request {i + 1}: extends request {i}{tag}")
+            continue
+        what, cost, extra = result
+        breaks += 1
+        print(f"  request {i + 1}: BREAKS: {what}{tag}")
+        print(f"      {cost}")
+        if extra:
+            print(extra)
+    deferred = sorted({name for r in requests for name in wire.deferred(r)})
+    if deferred:
+        print(f"  deferred tools, outside the prefix: {' '.join(deferred)}")
+    first = requests[0] if requests else None
+    if first is not None:
+        sizes = ", ".join(f"{label.split(' ')[0]} {len(text):,}" for label, text in wire.parts(first)[:2])
+        print(f"  first request: {sizes} characters; {len(wire.tool_names(first))} tools up front")
+    print(f"  verdict: {'every request extends the one before' if not breaks else f'{breaks} of {len(requests) - 1} requests break the prefix'}")
+    return breaks
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("koda", help="path to the koda binary")
+    p.add_argument("--wire", choices=["anthropic", "openai", "both"], default="both")
+    p.add_argument("--model", default="claude-sonnet-5-5", help="the model named on the Anthropic shape")
+    p.add_argument("--only", action="append", help="a scenario to run (may repeat)")
+    p.add_argument("--show", action="store_true", help="print the text around each first difference")
+    p.add_argument("--keep", help="directory to save the raw requests in")
+    a = p.parse_args()
+    koda = shutil.which(a.koda) or a.koda
+    if not pathlib.Path(koda).exists():
+        sys.exit(f"no koda at {a.koda}")
+    names = [s["name"] for s in SCENARIOS]
+    for name in a.only or []:
+        if name not in names:
+            sys.exit(f"no scenario {name}; there are: {', '.join(names)}")
+    wires = [Anthropic(a.model), OpenAI(a.model)]
+    wires = [w for w in wires if a.wire in ("both", w.name)]
+
+    failed = False
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp).resolve()
+        profile = tmp / "sandbox.sb"
+        profile.write_text(SANDBOX)
+        for wire in wires:
+            for scenario in SCENARIOS:
+                if a.only and scenario["name"] not in a.only:
+                    continue
+                root = tmp / f"{wire.name}-{scenario['name']}"
+                root.mkdir()
+                try:
+                    requests, sent, notes = play(koda, wire, scenario, root, profile)
+                except (RuntimeError, StopIteration, subprocess.TimeoutExpired) as e:
+                    print(f"\n== {scenario['name']} ({wire.name}): did not run: {e}")
+                    failed = True
+                    continue
+                if a.keep:
+                    out = pathlib.Path(a.keep)
+                    out.mkdir(parents=True, exist_ok=True)
+                    (out / f"{wire.name}-{scenario['name']}.json").write_text(json.dumps(requests, indent=2))
+                breaks = report(wire, scenario, requests, sent, notes, a.show)
+                expected = len(scenario["replies"])
+                if len(requests) < expected:
+                    print(f"  note: {len(requests)} requests where the script has {expected} replies")
+                if scenario["name"] == "baseline" and (breaks or len(requests) < expected):
+                    failed = True
+    if failed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
