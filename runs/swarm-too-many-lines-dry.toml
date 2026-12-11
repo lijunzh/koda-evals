@@ -1,0 +1,32 @@
+# A free dry run of experiment 2's driver: every model is the local stub
+# (bin/swarm-stub-model). Start it with a plan as its reply for `swarm
+# plan`, then without one for `swarm run`:
+#   bin/swarm-stub-model 18431 runs/swarm-too-many-lines-dry.plan.json &
+#   ./target/release/koda-eval swarm prepare runs/swarm-too-many-lines-dry.toml
+#   ./target/release/koda-eval swarm plan    runs/swarm-too-many-lines-dry.toml
+#   ./target/release/koda-eval swarm run     runs/swarm-too-many-lines-dry.toml dry --only a,b
+name = "too-many-lines-dry"
+base = "7d29b4c7960bff1e13f428552fda7597d431a6c2"
+lint = "too_many_lines"
+max_sites = 4
+max_context_tokens = 117000
+expect_budget = 8
+
+[planner]
+provider = "lm-studio"
+model = "stub"
+base_url = "http://127.0.0.1:18431/v1"
+price = { input = 0.0, cache_read = 0.0, cache_write = 0.0, output = 0.0 }
+workers = 4
+usd = 1.0
+minutes = 5
+
+[arms.dry]
+provider = "lm-studio"
+model = "stub"
+base_url = "http://127.0.0.1:18431/v1"
+price = { input = 0.0, cache_read = 0.0, cache_write = 0.0, output = 0.0 }
+workers = 2
+piece_usd = 1.0
+piece_minutes = 3
+total_usd = 1.0

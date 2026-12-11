@@ -20,7 +20,9 @@ mod report;
 mod run;
 mod seed;
 mod serve;
+mod signatures;
 mod swarm;
+mod swarm_cc;
 mod task;
 mod transcript;
 mod util;
@@ -119,8 +121,48 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum SwarmStep {
-    /// Build koda and the seed target at the base, and cut the pieces.
+    /// Build koda and the seed target at the base, record the lint's sites,
+    /// and cut the pieces (unless the run file has a planner).
     Prepare { run_file: PathBuf },
+    /// Have the run file's planner model split the sites into pieces.
+    Plan { run_file: PathBuf },
+    /// Print the task a Claude Code session, lead or team gets: every
+    /// site and the rules.
+    Task { run_file: PathBuf },
+    /// Grade a checkout made outside the driver (a Claude Code arm's)
+    /// against the base, with the same checker.
+    Grade {
+        run_file: PathBuf,
+        arm: String,
+        dir: PathBuf,
+        /// Keep the result as this arm's rows in the report.
+        #[arg(long)]
+        record: bool,
+    },
+    /// Tokens and list-price dollars from Claude Code transcripts (files
+    /// or folders), per model; fails if a model other than Opus, Sonnet or
+    /// Haiku made a request.
+    Usage {
+        paths: Vec<PathBuf>,
+        /// Only lines at or after this RFC 3339 time.
+        #[arg(long)]
+        since: Option<String>,
+        /// Only lines at or before this RFC 3339 time.
+        #[arg(long)]
+        until: Option<String>,
+    },
+    /// Record a shared working tree under `refs/swarm-watch/<name>`, and
+    /// copy Claude Code's team and task files as they change, until
+    /// interrupted: for an agent team, whose teammates share one tree.
+    Watch {
+        dir: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 60)]
+        every: u64,
+        #[arg(long, default_value = "team")]
+        name: String,
+    },
     /// Run one arm: its workers, or its single session for a control.
     Run {
         run_file: PathBuf,
@@ -220,6 +262,29 @@ fn real_main() -> Result<ExitCode> {
                 SwarmStep::Prepare { run_file } => {
                     swarm::prepare(&swarm::load(&run_file)?, &koda_repo)?
                 }
+                SwarmStep::Plan { run_file } => {
+                    swarm::plan_pieces(&swarm::load(&run_file)?, &koda_repo, &keystore)?
+                }
+                SwarmStep::Task { run_file } => {
+                    print!("{}", swarm::task_text(&swarm::load(&run_file)?)?)
+                }
+                SwarmStep::Grade {
+                    run_file,
+                    arm,
+                    dir,
+                    record,
+                } => swarm::grade(&swarm::load(&run_file)?, &arm, &dir, record)?,
+                SwarmStep::Usage {
+                    paths,
+                    since,
+                    until,
+                } => swarm_cc::usage(&paths, since.as_deref(), until.as_deref())?,
+                SwarmStep::Watch {
+                    dir,
+                    out,
+                    every,
+                    name,
+                } => swarm_cc::watch(&dir, &out, every, &name)?,
                 SwarmStep::Run {
                     run_file,
                     arm,
