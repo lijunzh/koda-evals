@@ -1109,7 +1109,7 @@ differences left are by design or have no effect:
 
 A provider's prompt cache, and a local server's, reuses only an identical
 start of the request: the tools, then the system prompt, then the messages in
-order. `bin/koda-prefix-check` runs koda through seven short sessions against
+order. `bin/koda-prefix-check` runs koda through eight short sessions against
 a local stub that plays the model, and says for each request whether it
 extends the one before it. Where one doesn't, it names the part that changed
 first and what is read again from there, which is everything after it however
@@ -1123,7 +1123,8 @@ bin/koda-prefix-check <koda> --wire anthropic --only plan-switch --show
 Each session has one event in the middle: nothing (`baseline`), the model
 activating a built-in skill that names its tools, the user naming that skill
 as `$debug`, two turns in Plan, an edit to the folder's `AGENTS.md`, and an
-MCP server configured from the start or between two turns. Both request
+MCP server configured from the start, connecting late, or configured between
+two turns. Both request
 shapes are checked: the Anthropic Messages API, and an OpenAI-compatible
 server, which is what a local model gets. No model is called, so it costs
 nothing; koda runs under `sandbox-exec` with network to localhost only and an
@@ -1141,6 +1142,7 @@ shapes unless said:
 | `plan-switch` | breaks twice: the Plan note is added at the end of the system prompt, and taken out again | the end of the system prompt and every message |
 | `instructions-edited` | breaks once: the first user message carries the new file | every message |
 | `mcp-from-start` | every request extends the one before; on the Anthropic shape the server's tools are deferred, outside the prefix | |
+| `mcp-connects-late` (added later; on koda 0.9.1) | breaks once on both shapes: the search tool, or the server's tools, join the tool list | Anthropic: everything. OpenAI: the system prompt and every message |
 | `mcp-added` | breaks once: on the Anthropic shape the search tool goes first in the tool list; on the OpenAI shape the new tools go last | Anthropic: everything. OpenAI: the system prompt and every message |
 
 Each turn here is its own `koda exec` process, so a session held open by

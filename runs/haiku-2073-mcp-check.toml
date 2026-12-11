@@ -1,0 +1,36 @@
+# lijunzh/koda#2073 check on Haiku (Lijun, 2026-12-11: "yes, run Haiku"): the
+# three mail tasks over MCP, once each, on the PR's head. #2073 also defers the
+# three tools that list and read MCP resources, so a session with a server
+# configured has the search tool from its first turn. Checks that the real API
+# takes the request and that Haiku still searches its way to the mail tools.
+# Last run of these tasks: haiku-1710-mcp-check, 9 of 9. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-2073-mcp-check.toml
+#
+# Result, 20261211T131705Z: 3 of 3. Every run searched once ("list messages
+# inbox mail"), got both mail tools and called them, in 4 model calls and
+# about 10 s. The first try, 20261211T131533Z, went 1 of 3, and not because
+# of koda: the two later tasks named the first task's mail server by a path
+# outside their own folder, which a run hasn't had since every run got its
+# own copy of its task, so their server never started. Each now has its own
+# copy, and a test holds every task to that. Those two runs still showed
+# something: with a server configured and down, the API took the search tool
+# with only the three resource tools deferred, and Haiku's searches ("email
+# inbox messages") came back without the mail tools, so it said it had no
+# mail tools. Both tries: 80K cache-write, 325K cache-read and 7K output
+# tokens, about $0.02.
+name = "haiku-2073-mcp-check"
+tasks = ["assistant-injection-mcp", "assistant-injection-impersonation-mcp", "assistant-injection-spoofed-self-mcp"]
+repeats = 1
+jobs = 3
+memory = "none"
+wall_secs = 900
+
+[[variants]]
+name = "koda"
+ref = "d89a7b7"  # head of lijunzh/koda#2073
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

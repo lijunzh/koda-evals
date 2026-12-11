@@ -24,6 +24,8 @@ resume`) with one event in the middle:
 - plan-switch: two turns in Plan between turns in Auto.
 - instructions-edited: the folder's AGENTS.md changes between two turns.
 - mcp-from-start: an MCP server is configured for the whole session.
+- mcp-connects-late: a configured MCP server fails to start at first and
+  connects between two turns.
 - mcp-added: an MCP server is configured between two turns.
 
 Both request shapes are checked: the Anthropic Messages API (tools, system,
@@ -109,14 +111,24 @@ def edit_instructions(ctx):
     path.write_text(path.read_text() + "\nPrefer short functions.\n")
 
 
-def add_mcp_server(ctx):
+def start_mcp_server(ctx):
+    (ctx["root"] / "mcp_server.py").write_text(MCP_SERVER)
+
+
+def configure_mcp_server(ctx):
+    """Name the server in koda's config; until its script is there
+    (`start_mcp_server`), it fails to start."""
     server = ctx["root"] / "mcp_server.py"
-    server.write_text(MCP_SERVER)
     config = ctx["home"] / ".config/koda/config.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     old = config.read_text() if config.exists() else ""
     config.write_text(old + f'\n[mcp_servers.demo]\ncommand = {json.dumps(sys.executable)}\n'
                             f'args = [{json.dumps(str(server))}]\n')
+
+
+def add_mcp_server(ctx):
+    start_mcp_server(ctx)
+    configure_mcp_server(ctx)
 
 
 # A turn is (prompt, mode, what to do first, the label for the report).
@@ -167,6 +179,14 @@ SCENARIOS = [
                   ("Thanks. Now say it in one line.", "auto", None, None),
                   ("And once more.", "auto", None, None)],
         "replies": [READ, LS, say("One README."), say("A README."), say("A README, again.")],
+    },
+    {
+        "name": "mcp-connects-late",
+        "setup": configure_mcp_server,
+        "turns": [("Read README.md.", "auto", None, None),
+                  ("Thanks. Now say it in one line.", "auto", start_mcp_server, "MCP server connects"),
+                  ("And once more.", "auto", None, None)],
+        "replies": [READ, say("Read it."), say("A README."), say("A README, again.")],
     },
     {
         "name": "mcp-added",
