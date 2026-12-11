@@ -143,6 +143,10 @@ enum SwarmStep {
         run_file: PathBuf,
         arm: String,
         piece: String,
+        /// Replace the piece's recorded result with this one, and commit a
+        /// pass: for a failure the checker caused, not the worker.
+        #[arg(long)]
+        record: bool,
     },
     /// The table of every arm run so far.
     Report { run_file: PathBuf },
@@ -230,7 +234,8 @@ fn real_main() -> Result<ExitCode> {
                     run_file,
                     arm,
                     piece,
-                } => swarm::recheck(&swarm::load(&run_file)?, &arm, &piece)?,
+                    record,
+                } => swarm::recheck(&swarm::load(&run_file)?, &arm, &piece, record)?,
                 SwarmStep::Report { run_file } => swarm::report(&swarm::load(&run_file)?)?,
             }
             Ok(ExitCode::SUCCESS)

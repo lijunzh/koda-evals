@@ -533,6 +533,10 @@ fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
         .env_remove("KODA_MAX_CONTEXT_TOKENS")
         .env_remove("RUSTUP_TOOLCHAIN")
         .env("RUST_LOG", "koda_core=info")
+        // The driver's own TMPDIR can be long (a session's scratch folder):
+        // koda-sandbox's tests bind unix sockets there, past macOS's
+        // 104-byte limit, and one hung a worker for its whole time limit.
+        .env("TMPDIR", SHORT_TMP)
         .envs(l.keys)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -657,6 +661,10 @@ pub struct Check {
     pub sites_fixed: usize,
     pub expect_attrs: usize,
     pub seconds: u64,
+    /// Failing tests not counted, because they fail on the untouched base
+    /// as well (koda-sandbox's socket tests at a long checkout path).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub baseline_failures: Vec<String>,
 }
 
 /// The checker for `pieces` in the checkout `wt`, whose diff against the
@@ -680,6 +688,7 @@ fn check(plan: &Plan, wt: &Path, pieces: &[&Piece], log: &Path) -> Result<BTreeM
     let crates: BTreeSet<&String> = pieces.iter().map(|p| &p.krate).collect();
     let mut crate_steps: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
     let mut lint_hits: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut ignored: Vec<String> = Vec::new();
     for k in &crates {
         let lint = cargo(
             wt,
@@ -743,7 +752,22 @@ fn check(plan: &Plan, wt: &Path, pieces: &[&Piece], log: &Path) -> Result<BTreeM
                 util::tail(&String::from_utf8_lossy(&tests.stderr), 80)
             )?;
             if !tests.status.success() {
-                fail = Some(("tests".to_string(), failing_tests(&tests)));
+                let failed = failing_test_names(&tests);
+                let known = baseline_failures(plan, k)?;
+                let new: Vec<&String> = failed.iter().filter(|t| !known.contains(*t)).collect();
+                if failed.is_empty() || !new.is_empty() {
+                    let detail = if new.is_empty() {
+                        failing_tests(&tests)
+                    } else {
+                        new.iter()
+                            .map(|s| s.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
+                    fail = Some(("tests".to_string(), detail));
+                } else {
+                    ignored.extend(failed);
+                }
             }
         }
         crate_steps.insert(
@@ -773,6 +797,7 @@ fn check(plan: &Plan, wt: &Path, pieces: &[&Piece], log: &Path) -> Result<BTreeM
             sites_expected: still.saturating_sub(left),
             sites_fixed: p.sites.len().saturating_sub(still),
             expect_attrs: attrs.expects,
+            baseline_failures: ignored.clone(),
             ..Check::default()
         };
         let (step, detail) = if !c.out_of_scope.is_empty() {
@@ -871,6 +896,39 @@ fn tail_err(out: &std::process::Output) -> String {
     }
 }
 
+/// The tests nextest reports failed or timed out, as `crate::binary name`.
+fn failing_test_names(out: &std::process::Output) -> BTreeSet<String> {
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .map(str::trim_start)
+        .filter(|l| l.starts_with("FAIL [") || l.starts_with("TIMEOUT ["))
+        .filter_map(|l| l.split_once(") ").map(|(_, name)| name.trim().to_string()))
+        .collect()
+}
+
+/// The tests of `krate` that fail on the untouched base checkout, with the
+/// seed target: run once a crate and kept in `<run>/baseline/<crate>.txt`.
+fn baseline_failures(plan: &Plan, krate: &str) -> Result<BTreeSet<String>> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dirs = Dirs::new(plan);
+    let path = dirs.root.join("baseline").join(format!("{krate}.txt"));
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        return Ok(text.lines().map(str::to_string).collect());
+    }
+    let out = cargo(
+        &dirs.base(),
+        &dirs.seed(),
+        &["nextest", "run", "-p", krate, "--no-fail-fast"],
+    )?;
+    let failed = failing_test_names(&out);
+    std::fs::create_dir_all(path.parent().context("baseline dir")?)?;
+    let mut text = failed.iter().cloned().collect::<Vec<_>>().join("\n");
+    text.push('\n');
+    std::fs::write(&path, text.trim_start())?;
+    Ok(failed)
+}
+
 fn failing_tests(out: &std::process::Output) -> String {
     let err = String::from_utf8_lossy(&out.stderr);
     let fails: Vec<&str> = err
@@ -901,6 +959,10 @@ pub struct Row {
     /// Why the piece wasn't run: `arm_total` when the arm's limit was hit
     /// before it started.
     pub skipped: Option<String>,
+    /// Set when `swarm check --record` replaced the checker's first result:
+    /// what that result was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rechecked: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -1043,6 +1105,7 @@ pub fn run_arm(
                         check: None,
                         commit: None,
                         skipped: None,
+                        rechecked: None,
                     };
                     if *spent.lock().unwrap_or_else(|e| e.into_inner()) >= arm.total_usd {
                         halt.store(true, Ordering::SeqCst);
@@ -1117,24 +1180,27 @@ fn one_piece(
     let mut checks = check(plan, &wt, &[p], &here.join("check.log"))?;
     let check = checks.remove(&p.id).unwrap_or_default();
     let commit = if check.pass {
-        let mut add = vec!["add", "--"];
-        add.extend(p.files.iter().map(String::as_str));
-        git_out(&wt, &add)?;
-        let msg = format!(
-            "{lint}: {files}\n\n{n} sites; fixed by koda on {model} ({arm}, piece {id}).",
-            lint = plan.lint,
-            files = p.files.join(", "),
-            n = p.sites.len(),
-            model = arm.model,
-            arm = arm_name,
-            id = p.id,
-        );
-        git_out(&wt, &["commit", "-q", "-m", &msg])?;
-        Some(git_out(&wt, &["rev-parse", "HEAD"])?.trim().to_string())
+        Some(commit_piece(plan, &wt, p, &arm.model, arm_name)?)
     } else {
         None
     };
     Ok((session, check, commit))
+}
+
+/// Commit a passing piece in its checkout; returns the commit.
+fn commit_piece(plan: &Plan, wt: &Path, p: &Piece, model: &str, arm: &str) -> Result<String> {
+    let mut add = vec!["add", "--"];
+    add.extend(p.files.iter().map(String::as_str));
+    git_out(wt, &add)?;
+    let msg = format!(
+        "{lint}: {files}\n\n{n} sites; fixed by koda on {model} ({arm}, piece {id}).",
+        lint = plan.lint,
+        files = p.files.join(", "),
+        n = p.sites.len(),
+        id = p.id,
+    );
+    git_out(wt, &["commit", "-q", "-m", &msg])?;
+    Ok(git_out(wt, &["rev-parse", "HEAD"])?.trim().to_string())
 }
 
 fn run_control(plan: &Plan, arm_name: &str, koda_repo: &Path, keystore: &Path) -> Result<()> {
@@ -1222,6 +1288,7 @@ fn run_control(plan: &Plan, arm_name: &str, koda_repo: &Path, keystore: &Path) -
             check: Some(check),
             commit: None,
             skipped: None,
+            rechecked: None,
         };
         eprintln!("{}", brief(&row));
         writeln!(rows, "{}", serde_json::to_string(&row)?)?;
@@ -1232,7 +1299,11 @@ fn run_control(plan: &Plan, arm_name: &str, koda_repo: &Path, keystore: &Path) -
 /// Run the checker again on a piece's checkout as it stands, and print
 /// the result; nothing is recorded or committed. For a checkout fixed by
 /// hand, or to see why a piece failed.
-pub fn recheck(plan: &Plan, arm: &str, piece: &str) -> Result<()> {
+///
+/// With `record`, the piece's row takes the new result, with what the first
+/// result was in `rechecked`, and a pass is committed as a worker's would
+/// be: for a failure the checker caused, not the worker.
+pub fn recheck(plan: &Plan, arm: &str, piece: &str, record: bool) -> Result<()> {
     let dirs = Dirs::new(plan);
     let (_, pieces) = load_state(&dirs)?;
     let p = pieces
@@ -1240,9 +1311,36 @@ pub fn recheck(plan: &Plan, arm: &str, piece: &str) -> Result<()> {
         .find(|p| p.id == piece)
         .with_context(|| format!("no piece {piece}"))?;
     let here = dirs.arm(arm).join(piece);
-    let checks = check(plan, &here.join("wt"), &[p], &here.join("recheck.log"))?;
-    println!("{}", serde_json::to_string_pretty(&checks[piece])?);
-    Ok(())
+    let wt = here.join("wt");
+    let mut checks = check(plan, &wt, &[p], &here.join("recheck.log"))?;
+    let check = checks.remove(piece).unwrap_or_default();
+    println!("{}", serde_json::to_string_pretty(&check)?);
+    if !record {
+        return Ok(());
+    }
+    let mut rows = read_rows(&dirs.results(arm))?;
+    let row = rows
+        .iter_mut()
+        .find(|r| r.piece == piece && r.session.is_some())
+        .with_context(|| format!("arm {arm} has no row for {piece}"))?;
+    if check.pass && row.commit.is_none() {
+        row.commit = Some(commit_piece(plan, &wt, p, &row.model, arm)?);
+    }
+    row.rechecked = row.check.clone().map(|c| {
+        format!(
+            "was {}: {}",
+            c.failed.unwrap_or_default(),
+            c.detail.unwrap_or_default().trim()
+        )
+    });
+    row.check = Some(check);
+    let mut text = String::new();
+    for r in &rows {
+        text.push_str(&serde_json::to_string(r)?);
+        text.push('\n');
+    }
+    std::fs::write(dirs.results(arm), text)?;
+    report(plan)
 }
 
 // ---------------------------------------------------------------- merge
@@ -1295,7 +1393,7 @@ fn brief(r: &Row) -> String {
     let s = r.session.as_ref();
     let c = r.check.as_ref();
     format!(
-        "{} {} {:<14} sites {:>2} | {} | fixed {} expect {} left {} | ${:.3} {} calls {}s{}{}",
+        "{} {} {:<14} sites {:>2} | {}{} | fixed {} expect {} left {} | ${:.3} {} calls {}s{}{}",
         r.arm,
         r.piece,
         r.krate,
@@ -1305,6 +1403,11 @@ fn brief(r: &Row) -> String {
             (Some(c), _) => format!("FAIL {}", c.failed.as_deref().unwrap_or("?")),
             (None, Some(why)) => format!("SKIP {why}"),
             _ => "-".into(),
+        },
+        if r.rechecked.is_some() {
+            " (rechecked)"
+        } else {
+            ""
         },
         c.map_or(0, |c| c.sites_fixed),
         c.map_or(0, |c| c.sites_expected),
@@ -1379,6 +1482,10 @@ pub fn report(plan: &Plan) -> Result<()> {
 
 // ---------------------------------------------------------------- helpers
 
+/// The temporary folder workers and the checker get: short enough for a
+/// unix socket path, and one koda's sandbox lets commands write.
+const SHORT_TMP: &str = "/tmp";
+
 fn cargo(dir: &Path, target: &Path, args: &[&str]) -> Result<std::process::Output> {
     Command::new("cargo")
         .args(args)
@@ -1386,6 +1493,7 @@ fn cargo(dir: &Path, target: &Path, args: &[&str]) -> Result<std::process::Outpu
         .env("CARGO_TARGET_DIR", target)
         .env_remove("RUSTFLAGS")
         .env_remove("RUSTUP_TOOLCHAIN")
+        .env("TMPDIR", SHORT_TMP)
         .stdin(Stdio::null())
         .output()
         .with_context(|| format!("cargo {}", args.join(" ")))
