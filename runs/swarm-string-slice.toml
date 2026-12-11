@@ -1,0 +1,63 @@
+# Swarm experiment 1: `clippy::string_slice` on koda, split across koda
+# workers (`koda-eval swarm`, src/swarm.rs). Paid arms need the
+# maintainer's yes, with the cost priced per call; approved 2026-12-11 at
+# about $8 expected and a $25 ceiling: haiku $5, sonnet $15, control $5.
+#   ./target/release/koda-eval swarm prepare runs/swarm-string-slice.toml
+#   ./target/release/koda-eval swarm run runs/swarm-string-slice.toml dry --only p23
+#   ./target/release/koda-eval swarm run runs/swarm-string-slice.toml haiku
+#   ./target/release/koda-eval swarm run runs/swarm-string-slice.toml sonnet
+#   ./target/release/koda-eval swarm run runs/swarm-string-slice.toml control
+#   ./target/release/koda-eval swarm merge runs/swarm-string-slice.toml --arms haiku,sonnet --branch lint/string-slice
+name = "string-slice-1"
+base = "7d29b4c7960bff1e13f428552fda7597d431a6c2"
+lint = "string_slice"
+max_sites = 12
+# Below Haiku's 100K price step, as runs/haiku-core.toml.
+max_context_tokens = 117000
+
+# Prices are dollars per million tokens: Haiku 5.5 and Sonnet 5.5 as the
+# maintainer's notes record them; cache writes at 1.25 times input.
+
+# Five Haiku workers, one piece each.
+[arms.haiku]
+provider = "anthropic"
+model = "claude-haiku-5-5"
+price = { input = 0.10, cache_read = 0.01, cache_write = 0.125, output = 0.50 }
+workers = 5
+piece_usd = 0.50
+piece_minutes = 25
+total_usd = 5.0
+turn_token_budget = 400000
+
+# One Sonnet rerun of each piece Haiku didn't pass.
+[arms.sonnet]
+provider = "anthropic"
+model = "claude-sonnet-5-5"
+price = { input = 2.0, cache_read = 0.10, cache_write = 2.50, output = 10.0 }
+workers = 5
+piece_usd = 1.50
+piece_minutes = 25
+total_usd = 15.0
+turn_token_budget = 400000
+rerun_failed_of = "haiku"
+
+# One Haiku session over every piece, capped at what the haiku arm spent.
+[arms.control]
+provider = "anthropic"
+model = "claude-haiku-5-5"
+price = { input = 0.10, cache_read = 0.01, cache_write = 0.125, output = 0.50 }
+piece_minutes = 240
+total_usd = 5.0
+control_of = "haiku"
+
+# Free: a local stub that answers without doing anything, to check the
+# driver end to end (bin/swarm-stub-model on port 18431).
+[arms.dry]
+provider = "lm-studio"
+model = "stub"
+base_url = "http://127.0.0.1:18431/v1"
+price = { input = 0.0, cache_read = 0.0, cache_write = 0.0, output = 0.0 }
+workers = 2
+piece_usd = 1.0
+piece_minutes = 3
+total_usd = 1.0

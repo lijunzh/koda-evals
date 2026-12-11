@@ -20,6 +20,7 @@ mod report;
 mod run;
 mod seed;
 mod serve;
+mod swarm;
 mod task;
 mod transcript;
 mod util;
@@ -97,6 +98,13 @@ enum Cmd {
         /// A results directory, or a run name (its latest results).
         what: PathBuf,
     },
+    /// A batch of lint fixes split across koda workers, with clippy and the
+    /// crate's tests as the checker (`src/swarm.rs`). Paid arms need the
+    /// maintainer's yes, like any model run.
+    Swarm {
+        #[command(subcommand)]
+        step: SwarmStep,
+    },
     /// Write each run's `record.json` from its `transcript.ndjson`: once for
     /// a results directory saved before records existed, or with `--force`
     /// after re-translating a wrapper's transcript.
@@ -107,6 +115,37 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum SwarmStep {
+    /// Build koda and the seed target at the base, and cut the pieces.
+    Prepare { run_file: PathBuf },
+    /// Run one arm: its workers, or its single session for a control.
+    Run {
+        run_file: PathBuf,
+        arm: String,
+        /// Only these pieces (`p01,p07`).
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+    },
+    /// Cherry-pick the passing pieces of these arms onto a branch of the
+    /// base checkout.
+    Merge {
+        run_file: PathBuf,
+        #[arg(long, value_delimiter = ',', required = true)]
+        arms: Vec<String>,
+        #[arg(long)]
+        branch: String,
+    },
+    /// Run the checker again on one piece's checkout and print the result.
+    Check {
+        run_file: PathBuf,
+        arm: String,
+        piece: String,
+    },
+    /// The table of every arm run so far.
+    Report { run_file: PathBuf },
 }
 
 fn main() -> ExitCode {
@@ -169,6 +208,31 @@ fn real_main() -> Result<ExitCode> {
         Cmd::Report { what } => {
             let dir = report::locate(&cli.root, &what)?;
             report::report(&dir)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Swarm { step } => {
+            let keystore = cli.keystore.unwrap_or_else(keys::default_keystore);
+            match step {
+                SwarmStep::Prepare { run_file } => {
+                    swarm::prepare(&swarm::load(&run_file)?, &koda_repo)?
+                }
+                SwarmStep::Run {
+                    run_file,
+                    arm,
+                    only,
+                } => swarm::run_arm(&swarm::load(&run_file)?, &arm, &koda_repo, &keystore, &only)?,
+                SwarmStep::Merge {
+                    run_file,
+                    arms,
+                    branch,
+                } => swarm::merge(&swarm::load(&run_file)?, &arms, &branch)?,
+                SwarmStep::Check {
+                    run_file,
+                    arm,
+                    piece,
+                } => swarm::recheck(&swarm::load(&run_file)?, &arm, &piece)?,
+                SwarmStep::Report { run_file } => swarm::report(&swarm::load(&run_file)?)?,
+            }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Record { what, force } => {
