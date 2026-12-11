@@ -478,6 +478,7 @@ struct Session {
     stopped: Option<String>,
     turn_status: Option<String>,
     error: Option<String>,
+    session_id: Option<String>,
 }
 
 struct Launch<'a> {
@@ -492,6 +493,10 @@ struct Launch<'a> {
     usd_limit: f64,
     minutes: u64,
     turn_token_budget: Option<u64>,
+    /// Continue this session (`koda exec resume`) instead of starting one.
+    resume: Option<String>,
+    /// The stem of this turn's files in `out`: `transcript`, `transcript-2`.
+    stem: String,
 }
 
 /// Run one `koda exec --json`, stopping it at its dollar or time limit or
@@ -499,23 +504,20 @@ struct Launch<'a> {
 fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
     std::fs::create_dir_all(l.config)?;
     std::fs::create_dir_all(l.out)?;
-    std::fs::write(l.out.join("prompt.md"), &l.prompt)?;
+    std::fs::write(l.out.join(format!("{}.prompt.md", l.stem)), &l.prompt)?;
     let mut cmd = Command::new(l.bin);
-    cmd.args([
-        "exec",
-        "--json",
-        "--mode",
-        "auto",
-        "--provider",
-        &l.arm.provider,
-    ])
-    .args(["--model", &l.arm.model])
-    .arg("--project-root")
-    .arg(l.project)
-    .args([
-        "--max-context-tokens",
-        &l.plan.max_context_tokens.to_string(),
-    ]);
+    cmd.arg("exec");
+    if let Some(id) = &l.resume {
+        cmd.args(["resume", id]);
+    }
+    cmd.args(["--json", "--mode", "auto", "--provider", &l.arm.provider])
+        .args(["--model", &l.arm.model])
+        .arg("--project-root")
+        .arg(l.project)
+        .args([
+            "--max-context-tokens",
+            &l.plan.max_context_tokens.to_string(),
+        ]);
     if let Some(url) = &l.arm.base_url {
         cmd.args(["--base-url", url]);
     }
@@ -540,7 +542,7 @@ fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
         .envs(l.keys)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(File::create(l.out.join("stderr.log"))?);
+        .stderr(File::create(l.out.join(format!("{}.stderr.log", l.stem)))?);
     for (name, _) in std::env::vars_os() {
         let t = name.to_string_lossy();
         if t.starts_with("CARGO_PKG_")
@@ -557,11 +559,15 @@ fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
         let mut stdin = child.stdin.take().context("koda stdin")?;
         stdin.write_all(l.prompt.as_bytes())?;
     }
-    let live = Arc::new(Mutex::new((Usage::default(), None::<Value>)));
+    let live = Arc::new(Mutex::new((
+        Usage::default(),
+        None::<Value>,
+        None::<String>,
+    )));
     let reader = {
         let stdout = child.stdout.take().context("koda stdout")?;
         let live = Arc::clone(&live);
-        let mut file = File::create(l.out.join("transcript.ndjson"))?;
+        let mut file = File::create(l.out.join(format!("{}.ndjson", l.stem)))?;
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 let _ = writeln!(file, "{line}");
@@ -583,6 +589,12 @@ fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
                     Some("exec/summary") => {
                         g.0 = Usage::from_json(&v["params"]["usage"]);
                         g.1 = Some(v["params"].clone());
+                    }
+                    Some("session/started") if g.2.is_none() => {
+                        g.2 = v["params"]["sessionId"]
+                            .as_str()
+                            .or(v["params"]["session"]["id"].as_str())
+                            .map(str::to_string);
                     }
                     _ => {}
                 }
@@ -623,7 +635,7 @@ fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
     }
     let exit = proc::end(&mut child, Duration::from_secs(15))?;
     let _ = reader.join();
-    let (usage, summary) = live.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (usage, summary, started) = live.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let usd = l.arm.price.usd(&usage);
     {
         let mut s = spent.lock().unwrap_or_else(|e| e.into_inner());
@@ -641,6 +653,10 @@ fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
         error: summary
             .as_ref()
             .and_then(|s| s["error"].as_str().map(str::to_string)),
+        session_id: summary
+            .as_ref()
+            .and_then(|s| s["sessionId"].as_str().map(str::to_string))
+            .or(started),
     })
 }
 
@@ -1173,6 +1189,8 @@ fn one_piece(
             usd_limit: arm.piece_usd,
             minutes: arm.piece_minutes,
             turn_token_budget: arm.turn_token_budget,
+            resume: None,
+            stem: "transcript".into(),
         },
         halt,
         spent,
@@ -1242,22 +1260,83 @@ fn run_control(plan: &Plan, arm_name: &str, koda_repo: &Path, keystore: &Path) -
     let config = here.join("config");
     let _ = std::fs::remove_dir_all(&config);
     let spent = Mutex::new(0.0);
-    let session = exec(
-        &Launch {
-            bin: &prepared.koda_bin,
-            arm,
-            plan,
-            keys: &keys,
-            project: &wt,
-            config: &config,
-            out: &here,
-            prompt: control_prompt(plan, &pieces),
-            usd_limit,
-            minutes: arm.piece_minutes,
-            turn_token_budget: Some(budget),
-        },
-        &AtomicBool::new(false),
-        &spent,
+    // The full list, outside the project, for the turns after the first: a
+    // long session can lose its first prompt's list to compaction (the
+    // first control run asked for it again after two compactions).
+    let list = here.join("pieces.md");
+    std::fs::write(&list, control_prompt(plan, &pieces))?;
+    let mut session = Session::default();
+    let mut turns = Vec::new();
+    let mut left = usize::MAX;
+    let start = Instant::now();
+    for turn in 1..=CONTROL_TURNS {
+        let prompt = if turn == 1 {
+            control_prompt(plan, &pieces)
+        } else {
+            format!(
+                "Continue with the pieces that aren't done yet, in order, until every site is \
+                 handled. The full list and the rules are in {} (outside the project: read it, \
+                 don't copy it); `cargo clippy --workspace --lib --bins -- -W clippy::{}` shows \
+                 what is left. Don't stop to ask; nobody can answer until you are done.",
+                list.display(),
+                plan.lint
+            )
+        };
+        let used = session.usage.budget_tokens();
+        let s = exec(
+            &Launch {
+                bin: &prepared.koda_bin,
+                arm,
+                plan,
+                keys: &keys,
+                project: &wt,
+                config: &config,
+                out: &here,
+                prompt,
+                usd_limit,
+                minutes: arm
+                    .piece_minutes
+                    .saturating_sub(start.elapsed().as_secs() / 60),
+                turn_token_budget: Some(budget.saturating_sub(used).max(20_000)),
+                resume: session.session_id.clone().filter(|_| turn > 1),
+                stem: if turn == 1 {
+                    "transcript".into()
+                } else {
+                    format!("transcript-{turn}")
+                },
+            },
+            &AtomicBool::new(false),
+            &spent,
+        )?;
+        let now_left = lint_left(plan, &wt, &pieces)?;
+        turns.push(json!({"turn": turn, "usd": s.usd, "calls": s.usage.calls,
+            "wall_secs": s.wall_secs, "stopped": s.stopped, "turn_status": s.turn_status,
+            "sites_left": now_left}));
+        eprintln!(
+            "control turn {turn}: ${:.3} cumulative, {now_left} sites left",
+            s.usd
+        );
+        let id = s.session_id.clone().or(session.session_id.take());
+        let wall = session.wall_secs + s.wall_secs;
+        session = Session {
+            wall_secs: wall,
+            session_id: id,
+            ..s
+        };
+        let stalled = now_left >= left;
+        left = now_left;
+        if left == 0
+            || session.stopped.is_some()
+            || session.usd >= usd_limit
+            || session.session_id.is_none()
+            || stalled
+        {
+            break;
+        }
+    }
+    std::fs::write(
+        here.join("turns.json"),
+        serde_json::to_string_pretty(&turns)?,
     )?;
     let refs: Vec<&Piece> = pieces.iter().collect();
     let checks = check(plan, &wt, &refs, &here.join("check.log"))?;
@@ -1343,12 +1422,52 @@ pub fn recheck(plan: &Plan, arm: &str, piece: &str, record: bool) -> Result<()> 
     report(plan)
 }
 
+/// At most this many turns of the control session: the first, then a
+/// "continue" each time a turn ends with sites left and money to spend.
+const CONTROL_TURNS: usize = 8;
+
+/// The lint's sites left in the pieces' files of `wt`, production code.
+fn lint_left(plan: &Plan, wt: &Path, pieces: &[Piece]) -> Result<usize> {
+    let lint_flag = format!("clippy::{}", plan.lint);
+    let out = cargo(
+        wt,
+        &wt.join("target"),
+        &[
+            "clippy",
+            "--workspace",
+            "--lib",
+            "--bins",
+            "--message-format=json",
+            "--",
+            "-W",
+            &lint_flag,
+        ],
+    )?;
+    let files: BTreeSet<&String> = pieces.iter().flat_map(|p| &p.files).collect();
+    Ok(
+        lint_sites(&String::from_utf8_lossy(&out.stdout), &lint_flag)
+            .iter()
+            .filter(|s| files.contains(&s.file))
+            .count(),
+    )
+}
+
 // ---------------------------------------------------------------- merge
 
 pub fn merge(plan: &Plan, arms: &[String], branch: &str) -> Result<()> {
     let dirs = Dirs::new(plan);
     let (prepared, _) = load_state(&dirs)?;
-    let base = dirs.base();
+    // A checkout of its own: the base checkout stays at the base, where
+    // the checker's baseline runs.
+    let base = dirs.root.join("merge");
+    if !base.exists() {
+        git(
+            &dirs.base(),
+            &["worktree", "add", "--detach"],
+            Some(&base),
+            &[&prepared.base_sha],
+        )?;
+    }
     git_out(&base, &["switch", "-C", branch, &prepared.base_sha])?;
     let mut log = Vec::new();
     let mut taken = BTreeSet::new();
