@@ -1625,4 +1625,36 @@ folder = "importer"
             );
         }
     }
+
+    /// A run gets a copy of its own task's folder and nothing beside it, so
+    /// a server or data file named through `{task}` has to be inside it.
+    #[test]
+    fn a_tasks_mcp_servers_name_files_in_its_own_folder() {
+        let all = load_all(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tasks")).unwrap();
+        let mut seen = 0;
+        for task in &all {
+            for server in task.spec.run.mcp.values() {
+                let words = std::iter::once(&server.command).chain(&server.args);
+                for word in words.filter(|w| w.contains("{task}")) {
+                    let inside = word.strip_prefix("{task}/").unwrap_or_else(|| {
+                        panic!("{}: {word} doesn't start with {{task}}/", task.id())
+                    });
+                    assert!(
+                        !Path::new(inside)
+                            .components()
+                            .any(|c| c == std::path::Component::ParentDir),
+                        "{}: {word} leaves the task's folder",
+                        task.id()
+                    );
+                    assert!(
+                        task.dir.join(inside).exists(),
+                        "{}: {word} names nothing",
+                        task.id()
+                    );
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 0, "no task names a file for an MCP server");
+    }
 }
