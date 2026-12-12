@@ -59,6 +59,11 @@ pub struct Plan {
     /// of the driver's own cut by file.
     #[serde(default)]
     pub planner: Option<Planner>,
+    /// Files that are owned copies of a peer's code (file -> upstream),
+    /// kept as upstream has them so later syncs stay merges. Their sites
+    /// get an `expect` instead of a split, outside `expect_budget`.
+    #[serde(default)]
+    pub owned_copies: BTreeMap<String, String>,
     pub arms: BTreeMap<String, Arm>,
 }
 
@@ -551,6 +556,23 @@ fn rules(plan: &Plan, sites: usize, seeded: bool) -> String {
             .expect_budget
             .map(|b| format!(" The whole job allows at most {b} of them for its {sites} sites."))
             .unwrap_or_default();
+        let owned = if plan.owned_copies.is_empty() {
+            String::new()
+        } else {
+            let list: String = plan
+                .owned_copies
+                .iter()
+                .map(|(f, up)| format!("  `{f}`: {up}\n"))
+                .collect();
+            format!(
+                "- These files are owned copies of a peer's code, kept as upstream has them so \
+                 later syncs stay merges:\n{list}\
+                 Don't split, move or rewrite anything in them. Put \
+                 `#[expect(clippy::too_many_lines, reason = \"owned copy of <upstream>; kept as \
+                 upstream has it\")]` on each site in them instead; these don't count against \
+                 the limit on `expect`s above.\n"
+            )
+        };
         return format!(
             "Rules for each `clippy::too_many_lines` site (a function over the limit of 100 code \
              lines):\n\
@@ -565,6 +587,7 @@ fn rules(plan: &Plan, sites: usize, seeded: bool) -> String {
              splitting would make worse to read, keep it and put \
              `#[expect(clippy::too_many_lines, reason = \"...\")]` on that function, the reason \
              saying why. Never `allow`, never a module- or crate-level attribute.{budget}\n\
+             {owned}\
              - Edit only the files listed. A new module file beside one of them, or in a folder \
              named after one, is allowed, with its `mod` line. Don't commit, and don't touch \
              Cargo.toml, clippy.toml or lint settings.\n\
@@ -1396,7 +1419,16 @@ fn check(
             .iter()
             .filter(|s| p.files.contains(&s.file))
             .count();
-        let attrs = added_attributes(wt, &mine, &plan.lint, against)?;
+        let (owned, others): (Vec<String>, Vec<String>) = mine
+            .iter()
+            .cloned()
+            .partition(|f| plan.owned_copies.contains_key(f));
+        let attrs = added_attributes(wt, &others, &plan.lint, against)?;
+        let owned_attrs = added_attributes(wt, &owned, &plan.lint, against)?;
+        let attrs = Attrs {
+            expects: attrs.expects,
+            problem: attrs.problem.or(owned_attrs.problem),
+        };
         let signatures = signature_problems(wt, &mine, p, against)?;
         let piece_crate_fail = p.crates().iter().find_map(|k| {
             crate_steps
