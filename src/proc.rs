@@ -187,7 +187,7 @@ fn session_members(sid: libc::pid_t) -> Result<Vec<libc::pid_t>, CleanupFailed> 
         .collect())
 }
 
-fn signal_group(pid: u32, signal: &str) {
+pub(crate) fn signal_group(pid: u32, signal: &str) {
     // Fails harmlessly when the group is already gone.
     let _ = Command::new("kill")
         .args(["-s", signal, "--", &format!("-{pid}")])
