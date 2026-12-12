@@ -1273,6 +1273,10 @@ pub struct Check {
     /// items ([`crate::signatures`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signatures: Vec<String>,
+    /// False when a crate of the piece doesn't compile: clippy then
+    /// reports nothing, so no site counts as fixed and all count as left.
+    #[serde(default = "yes")]
+    pub compiles: bool,
 }
 
 /// The checker for `pieces` in the checkout `wt`, whose diff against
@@ -1306,6 +1310,7 @@ fn check(
     let mut still_sites: Vec<Site> = Vec::new();
     let mut ignored: Vec<String> = Vec::new();
     let mut flaky: Vec<String> = Vec::new();
+    let mut uncompiled: BTreeSet<String> = BTreeSet::new();
     for k in &crates {
         let lint = cargo(
             wt,
@@ -1353,6 +1358,7 @@ fn check(
         );
         let mut fail = None;
         if !lint.status.success() {
+            uncompiled.insert(k.to_string());
             fail = Some(("lint".to_string(), tail_err(&lint)));
         }
         let clippy = cargo(
@@ -1440,7 +1446,14 @@ fn check(
             .filter(|h| p.crates().contains(&crate_of(h)))
             .cloned()
             .collect();
+        let compiles = !p.crates().iter().any(|k| uncompiled.contains(k));
+        let (left, still) = if compiles {
+            (left, still)
+        } else {
+            (p.sites.len(), p.sites.len())
+        };
         let mut c = Check {
+            compiles,
             changed: mine.clone(),
             out_of_scope: if pieces.len() == 1 {
                 out_of_scope.clone()
@@ -2461,7 +2474,11 @@ fn brief(r: &Row) -> String {
         r.sites,
         match (c, &r.skipped) {
             (Some(c), _) if c.pass => "PASS".to_string(),
-            (Some(c), _) => format!("FAIL {}", c.failed.as_deref().unwrap_or("?")),
+            (Some(c), _) => format!(
+                "FAIL {}{}",
+                c.failed.as_deref().unwrap_or("?"),
+                if c.compiles { "" } else { " (doesn't compile)" }
+            ),
             (None, Some(why)) => format!("SKIP {why}"),
             _ => "-".into(),
         },
@@ -2616,6 +2633,10 @@ fn git_out(dir: &Path, args: &[&str]) -> Result<String> {
         );
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[cfg(test)]
