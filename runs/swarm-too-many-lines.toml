@@ -5,22 +5,27 @@
 #
 # Paid: the maintainer accepted the design and its cost on 2026-12-11
 # (about $17 expected, $26 ceiling: planner $5, haiku $6, sonnet $15). A
-# quote that changes goes back to him. `base` is set to `main` once
-# lijunzh/koda#2075 is merged or closed; until then it is the commit the
-# design was measured on.
+# quote that changes goes back to him. `base` is `main` after
+# lijunzh/koda#2075 was merged (89b508d, 2026-12-11): 67 sites.
 #   ./target/release/koda-eval swarm prepare runs/swarm-too-many-lines.toml
 #   ./target/release/koda-eval swarm plan    runs/swarm-too-many-lines.toml
 #   ./target/release/koda-eval swarm run     runs/swarm-too-many-lines.toml haiku
 #   ./target/release/koda-eval swarm run     runs/swarm-too-many-lines.toml sonnet
 #   ./target/release/koda-eval swarm merge   runs/swarm-too-many-lines.toml --arms haiku,sonnet --branch lint/too-many-lines-c
 name = "too-many-lines-1"
-base = "7d29b4c7960bff1e13f428552fda7597d431a6c2"
+base = "89b508dc479fac63d2464c86a71afdc6e587842a"
 lint = "too_many_lines"
 # Unused with a planner; the driver's own cut would use it.
 max_sites = 4
 # Below Haiku's 100K price step, as runs/haiku-core.toml.
 max_context_tokens = 117000
 expect_budget = 8
+
+# Owned copies of Codex code with sites in them: kept as upstream has them
+# (expect, not split), outside the expect budget.
+[owned_copies]
+"koda-command/src/parse_command.rs" = "Codex's `codex-rs/shell-command/src/parse_command.rs`"
+"koda-tui/src/composer/textarea.rs" = "Codex's `codex-rs/tui/src/bottom_pane/textarea.rs`"
 
 # Prices are dollars per million tokens, Anthropic's list prices read
 # 2026-12-11: input, cache read, cache write (5 minutes), output.
