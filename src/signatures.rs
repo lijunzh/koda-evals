@@ -92,6 +92,20 @@ fn push(out: &mut Items, scope: &str, name: String, public: bool, tokens: String
     out.entry(key).or_default().push(Entry { public, tokens });
 }
 
+/// A function's signature as callers see it: a parameter's `mut` binding
+/// is the body's business, so `mut x: T` and `x: T` read the same.
+fn sig_text(sig: &syn::Signature) -> String {
+    let mut sig = sig.clone();
+    for arg in &mut sig.inputs {
+        if let syn::FnArg::Typed(t) = arg
+            && let syn::Pat::Ident(id) = t.pat.as_mut()
+        {
+            id.mutability = None;
+        }
+    }
+    sig.to_token_stream().to_string()
+}
+
 /// The item's tokens without its attributes.
 fn bare<T: Clone + ToTokens>(item: &T, strip: impl FnOnce(&mut T)) -> String {
     let mut item = item.clone();
@@ -107,7 +121,7 @@ fn walk(items: &[Item], scope: &str, out: &mut Items) {
                 scope,
                 f.sig.ident.to_string(),
                 public(&f.vis),
-                format!("{} {}", f.vis.to_token_stream(), f.sig.to_token_stream()),
+                format!("{} {}", f.vis.to_token_stream(), sig_text(&f.sig)),
             ),
             Item::Mod(m) => {
                 if let Some((_, inner)) = &m.content {
@@ -132,7 +146,7 @@ fn walk(items: &[Item], scope: &str, out: &mut Items) {
                             &s,
                             f.sig.ident.to_string(),
                             public(&f.vis) || in_trait,
-                            format!("{} {}", f.vis.to_token_stream(), f.sig.to_token_stream()),
+                            format!("{} {}", f.vis.to_token_stream(), sig_text(&f.sig)),
                         );
                     }
                 }
@@ -146,7 +160,7 @@ fn walk(items: &[Item], scope: &str, out: &mut Items) {
                             &s,
                             f.sig.ident.to_string(),
                             public(&t.vis),
-                            f.sig.to_token_stream().to_string(),
+                            sig_text(&f.sig).to_string(),
                         );
                     }
                 }
@@ -303,5 +317,13 @@ fn helper_kept(a: u8, b: u8) -> u8 { a + b }
         assert!(ok.is_empty(), "{ok:?}");
         let bad = problems(None, "pub fn h() {}\n", &[]).unwrap();
         assert_eq!(bad, vec!["`h` is a new `pub` item".to_string()]);
+    }
+
+    #[test]
+    fn a_dropped_mut_binding_is_not_a_signature_change() {
+        let before = "pub(crate) async fn open(a: u8, mut choice: String) -> u8 { a }";
+        let after = "pub(crate) async fn open(a: u8, choice: String) -> u8 { a }";
+        let p = problems(Some(before), after, &["open".to_string()]).unwrap();
+        assert!(p.is_empty(), "{p:?}");
     }
 }
