@@ -11,7 +11,7 @@
 //! blocks) and their name. Attributes and doc comments aren't compared,
 //! so an added `#[expect(...)]` is not a change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
 use quote::ToTokens;
@@ -74,9 +74,42 @@ pub fn problems(before: Option<&str>, after: &str, functions: &[String]) -> Resu
 
 fn items(text: &str) -> Result<Items> {
     let file = syn::parse_file(text)?;
+    let mut private = BTreeSet::new();
+    private_types(&file.items, &mut private);
     let mut out = Items::new();
-    walk(&file.items, "", &mut out);
+    walk(&file.items, "", &private, &mut out);
     Ok(out)
+}
+
+/// Names of the types this file declares without `pub`. A trait impl on one
+/// of them is no more public than the type, so its methods aren't new `pub`
+/// items.
+fn private_types(items: &[Item], out: &mut BTreeSet<String>) {
+    for item in items {
+        let (ident, vis) = match item {
+            Item::Struct(x) => (&x.ident, &x.vis),
+            Item::Enum(x) => (&x.ident, &x.vis),
+            Item::Type(x) => (&x.ident, &x.vis),
+            Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content {
+                    private_types(inner, out);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if !public(vis) {
+            out.insert(ident.to_string());
+        }
+    }
+}
+
+/// The last name in an impl's self type: `Foo` for `Foo`, `a::Foo<T>`.
+fn self_name(ty: &syn::Type) -> Option<String> {
+    match ty {
+        syn::Type::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
+        _ => None,
+    }
 }
 
 fn public(vis: &Visibility) -> bool {
@@ -113,7 +146,7 @@ fn bare<T: Clone + ToTokens>(item: &T, strip: impl FnOnce(&mut T)) -> String {
     item.to_token_stream().to_string()
 }
 
-fn walk(items: &[Item], scope: &str, out: &mut Items) {
+fn walk(items: &[Item], scope: &str, private: &BTreeSet<String>, out: &mut Items) {
     for item in items {
         match item {
             Item::Fn(f) => push(
@@ -126,7 +159,7 @@ fn walk(items: &[Item], scope: &str, out: &mut Items) {
             Item::Mod(m) => {
                 if let Some((_, inner)) = &m.content {
                     let s = join(scope, &format!("mod {}", m.ident));
-                    walk(inner, &s, out);
+                    walk(inner, &s, private, out);
                 }
             }
             Item::Impl(i) => {
@@ -137,8 +170,10 @@ fn walk(items: &[Item], scope: &str, out: &mut Items) {
                 }
                 s.push_str(&i.self_ty.to_token_stream().to_string());
                 let s = join(scope, &s);
-                // A trait impl's methods are as public as the trait.
-                let in_trait = i.trait_.is_some();
+                // A trait impl's methods are as public as the trait, unless
+                // the type is one of this file's private ones.
+                let in_trait = i.trait_.is_some()
+                    && !self_name(&i.self_ty).is_some_and(|n| private.contains(&n));
                 for ii in &i.items {
                     if let ImplItem::Fn(f) = ii {
                         push(
@@ -325,5 +360,22 @@ fn helper_kept(a: u8, b: u8) -> u8 { a + b }
         let after = "pub(crate) async fn open(a: u8, choice: String) -> u8 { a }";
         let p = problems(Some(before), after, &["open".to_string()]).unwrap();
         assert!(p.is_empty(), "{p:?}");
+    }
+
+    #[test]
+    fn a_trait_impl_on_a_private_type_is_not_a_new_pub_item() {
+        let before = "fn run() {}";
+        let after = "fn run() {}\nstruct Banners { a: bool }\n\
+                     impl Default for Banners { fn default() -> Self { Self { a: true } } }\n\
+                     pub struct Open;\n\
+                     impl Default for Open { fn default() -> Self { Open } }";
+        let p = problems(Some(before), after, &[]).unwrap();
+        assert_eq!(
+            p,
+            vec![
+                "`impl Default for Open::default` is a new `pub` item",
+                "`struct Open` is a new `pub` item",
+            ]
+        );
     }
 }
