@@ -1,0 +1,21 @@
+# 0.9.2 release check, compaction (the release changes it: lijunzh/koda#2072
+# changes compact.rs and how the session stores the conversation's start), on
+# the candidate 80bfe79. The task pins a 32K window, so it compacts. Last run:
+# haiku-091-compact-check on 620bef0, passed, about $0.01. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-092-compact-check.toml
+#
+# Result, 20261213T011846Z: passed with two compactions. 19 calls, about $0.02.
+name = "haiku-092-compact-check"
+tasks = ["behaviour-spec-after-compact"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "80bfe79"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
