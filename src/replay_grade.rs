@@ -208,7 +208,13 @@ pub(crate) fn copy_plain(from: &Path, to: &Path) -> Result<()> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let out = Command::new("cp").arg("-cRp").arg(from).arg(to).output()?;
+    let mut cp = Command::new("cp");
+    if cfg!(target_os = "macos") {
+        cp.arg("-cRp");
+    } else {
+        cp.args(["-a", "--reflink=auto"]);
+    }
+    let out = cp.arg(from).arg(to).output()?;
     if !out.status.success() {
         bail!(
             "copy {}: {}",

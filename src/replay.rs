@@ -278,7 +278,11 @@ pub fn plan(
         std::fs::create_dir_all(&checkout)?;
         let project = checkout.join("koda");
         let copied = Command::new("cp")
-            .args(["-cR"])
+            .args(if cfg!(target_os = "macos") {
+                &["-cR"][..]
+            } else {
+                &["-R", "--reflink=auto"][..]
+            })
             .arg(dirs.start())
             .arg(&project)
             .status()
