@@ -264,6 +264,8 @@ pub struct Grade {
     pub regressions: Vec<String>,
     /// Failures that passed when run again, alone.
     pub passed_on_rerun: Vec<String>,
+    /// Listed tests that ran and didn't pass.
+    pub failed: Vec<String>,
     /// Listed tests that no run reported, pass or fail: with a build that
     /// went through, a sign the grade itself is wrong.
     pub not_run: Vec<String>,
@@ -435,6 +437,11 @@ pub fn grade(name: &str, replay: &Path, root: &Path, arm: &str, dir: &Path) -> R
     }
 
     grade.features = by_feature(&listed, &seen, grade.hidden_built);
+    grade.failed = listed
+        .iter()
+        .filter(|t| seen.get(&t.name) == Some(&false))
+        .map(|t| t.name.clone())
+        .collect();
     grade.not_run = listed
         .iter()
         .filter(|t| !seen.contains_key(&t.name))
@@ -510,6 +517,9 @@ fn print_grade(g: &Grade) {
         g.passed_on_rerun.len(),
         g.seconds
     );
+    for name in &g.failed {
+        println!("  fails: {name}");
+    }
     if !g.not_run.is_empty() {
         println!(
             "{} LISTED TESTS DID NOT RUN (their package didn't build, or the grade is wrong): {} ...",
