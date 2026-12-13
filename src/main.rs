@@ -16,6 +16,9 @@ mod outside;
 mod proc;
 mod project;
 mod regrade;
+mod replay;
+mod replay_arm;
+mod replay_grade;
 mod report;
 mod run;
 mod seed;
@@ -107,6 +110,13 @@ enum Cmd {
         #[command(subcommand)]
         step: SwarmStep,
     },
+    /// A release replay's plan study: one feature-sized task planned by
+    /// several models, each plan scored against the release's history
+    /// (`src/replay.rs`). Paid planners need the maintainer's yes.
+    Replay {
+        #[command(subcommand)]
+        step: ReplayStep,
+    },
     /// Write each run's `record.json` from its `transcript.ndjson`: once for
     /// a results directory saved before records existed, or with `--force`
     /// after re-translating a wrapper's transcript.
@@ -116,6 +126,33 @@ enum Cmd {
         /// Rewrite records that already exist.
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ReplayStep {
+    /// Print the task every arm gets.
+    Task { run_file: PathBuf },
+    /// Build the planners' koda and the starting repository.
+    Prepare { run_file: PathBuf },
+    /// Run one planner its `repeats` times; finished runs are kept.
+    Plan { run_file: PathBuf, planner: String },
+    /// Score every plan so far against the history, as a table.
+    Score { run_file: PathBuf },
+    /// For the arms' run file: build the three trees, the prepared base's
+    /// `koda` and target folder, and the list of tests that pass on it.
+    PrepareArms { run_file: PathBuf },
+    /// The koda arm's planner: one plan, kept and scored.
+    PlanArm { run_file: PathBuf },
+    /// The koda arm: build the plan's pieces with workers and merge them.
+    RunArm { run_file: PathBuf },
+    /// Grade an arm's finished repository with the replay's tests.
+    Grade {
+        run_file: PathBuf,
+        /// The arm's name in the records.
+        arm: String,
+        /// Its repository.
+        dir: PathBuf,
     },
 }
 
@@ -254,6 +291,57 @@ fn real_main() -> Result<ExitCode> {
         Cmd::Report { what } => {
             let dir = report::locate(&cli.root, &what)?;
             report::report(&dir)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Replay { step } => {
+            let keystore = cli.keystore.unwrap_or_else(keys::default_keystore);
+            match step {
+                ReplayStep::Task { run_file } => {
+                    print!(
+                        "{}",
+                        replay::task_text(&cli.root, &replay::load(&run_file)?.replay)?
+                    )
+                }
+                ReplayStep::Prepare { run_file } => {
+                    replay::prepare(&replay::load(&run_file)?, &cli.root, &koda_repo)?;
+                }
+                ReplayStep::Plan { run_file, planner } => replay::plan(
+                    &replay::load(&run_file)?,
+                    &planner,
+                    &cli.root,
+                    &koda_repo,
+                    &keystore,
+                )?,
+                ReplayStep::Score { run_file } => {
+                    replay::report(&replay::load(&run_file)?, &cli.root)?
+                }
+                ReplayStep::PrepareArms { run_file } => {
+                    let arms = replay_arm::load(&run_file)?;
+                    replay_grade::prepare(
+                        &arms.name,
+                        &arms.replay,
+                        &arms.agent,
+                        &cli.root,
+                        &koda_repo,
+                    )?
+                }
+                ReplayStep::PlanArm { run_file } => replay_arm::plan_arm(
+                    &replay_arm::load(&run_file)?,
+                    &cli.root,
+                    &koda_repo,
+                    &keystore,
+                )?,
+                ReplayStep::RunArm { run_file } => replay_arm::run_arm(
+                    &replay_arm::load(&run_file)?,
+                    &cli.root,
+                    &koda_repo,
+                    &keystore,
+                )?,
+                ReplayStep::Grade { run_file, arm, dir } => {
+                    let arms = replay_arm::load(&run_file)?;
+                    replay_grade::grade(&arms.name, &arms.replay, &cli.root, &arm, &dir)?;
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Swarm { step } => {

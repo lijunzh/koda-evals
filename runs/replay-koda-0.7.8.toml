@@ -1,0 +1,53 @@
+# The arms of the Koda 0.7.8 replay (replays/koda-0.7.8): seven features
+# rebuilt by one session, by seven workers at once, and by Koda with a plan.
+# `replay grade` judges every arm the same way; `replay plan-arm` and
+# `replay run-arm` are the Koda arm (src/replay_arm.rs). The Claude Code arms
+# work in copies of the same starting repository and are only graded here.
+#
+# Paid: the maintainer said yes to these arms on 2026-12-12 and is asked
+# again before each one starts. The Koda arm: about $38 expected, $50 at
+# most (planner $2, workers $40, merge worker $8).
+#   ./target/release/koda-eval replay prepare-arms runs/replay-koda-0.7.8.toml
+#   ./target/release/koda-eval replay plan-arm     runs/replay-koda-0.7.8.toml
+#   ./target/release/koda-eval replay run-arm      runs/replay-koda-0.7.8.toml
+#   ./target/release/koda-eval replay grade        runs/replay-koda-0.7.8.toml <arm> <its repository>
+name = "replay-078"
+replay = "replays/koda-0.7.8"
+# Koda 0.9.2 does the work, not the release being rebuilt.
+agent = "df841e1"
+max_context_tokens = 117000
+builds_on = [["mcp-scopes", "mcp-login"]]
+cluster = ["mcp-login", "mcp-elicitation", "mcp-resources", "mcp-scopes"]
+planner_turn_token_budget = 80000
+
+# Prices are dollars per million tokens, Anthropic's list prices read
+# 2026-12-11: input, cache read, cache write (5 minutes), output.
+[planner]
+provider = "anthropic"
+model = "claude-opus-5-5"
+price = { input = 4.0, cache_read = 0.20, cache_write = 5.0, output = 20.0 }
+workers = 4
+usd = 2.0
+minutes = 20
+
+# Four at a time. A piece's limits are these times its features. The token
+# budget is what a Claude model sees count down, so it can pace itself
+# before the dollar limit cuts it off: about $5 of Sonnet for a feature, by
+# experiment 2's pieces ($4.25 a million budget tokens).
+[worker]
+provider = "anthropic"
+model = "claude-sonnet-5-5"
+price = { input = 2.0, cache_read = 0.10, cache_write = 2.50, output = 10.0 }
+workers = 4
+piece_usd = 6.0
+piece_minutes = 60
+total_usd = 40.0
+turn_token_budget = 1200000
+
+[merger]
+provider = "anthropic"
+model = "claude-sonnet-5-5"
+price = { input = 2.0, cache_read = 0.10, cache_write = 2.50, output = 10.0 }
+piece_usd = 3.0
+piece_minutes = 30
+total_usd = 8.0

@@ -1,0 +1,219 @@
+[
+ {
+  "id": "queue",
+  "pr": 1733,
+  "subject": "feat(tui): Tab queues a message for after the turn, as in Codex",
+  "message": "Enter during a turn still steers it. Tab, when there's nothing to\ncomplete, queues the text with its pastes and images; it goes out as the\nnext prompt once the turn completes, one per turn. Alt+Up with an empty\ninput box takes the last queued message back. A stopped or failed turn\nsends nothing queued: the messages return to the input box.",
+  "changelog": [
+   "- **`Tab` queues a message for after the turn, as in Codex.** During a turn, `Enter` still steers it; `Tab` (when there's nothing to complete) holds the text, pastes and images included, and sends it as the next prompt once the turn completes, one queued message per turn. A queued slash command runs once the turn is over. `Alt+Up` with an empty input box takes the message queued last back to edit. A stopped or failed turn sends nothing queued: the messages come back to the input box."
+  ],
+  "source": {
+   "koda-tui/src/inference/crossterm_handler.rs": 23,
+   "koda-tui/src/inference/mod.rs": 5,
+   "koda-tui/src/inference/post_turn.rs": 40,
+   "koda-tui/src/inference/select_loop.rs": 18,
+   "koda-tui/src/lib.rs": 1,
+   "koda-tui/src/queued.rs": 127,
+   "koda-tui/src/tui_context/mod.rs": 31
+  },
+  "new": [
+   "koda-tui/src/queued.rs"
+  ],
+  "tests": {
+   "koda-cli/tests/suite/tui_pty_test.rs": 48
+  }
+ },
+ {
+  "id": "output-schema",
+  "pr": 1735,
+  "subject": "feat(exec): --output-schema holds the last reply to a JSON Schema, as in Codex",
+  "message": "* feat(exec): --output-schema holds the last reply to a JSON Schema, as in Codex\n\nThe turn runs as usual with the schema in the prompt. A last reply that\ndoesn't match gets one more call with the schema enforced by the API\n(Claude output_config.format, Chat Completions response_format, Gemini\nresponseJsonSchema) and no tools, since llama.cpp refuses a schema beside\nthem. koda exec exits 1 if the reply still doesn't match; turn/start takes\nthe schema as outputSchema.\n\n* feat(exec): add the output-schema modules left out of the previous commit",
+  "changelog": [
+   "- **`koda exec --output-schema FILE` holds the last reply to a JSON Schema, as `codex exec --output-schema` and `claude -p --json-schema` do.** The turn runs as usual with the schema in the prompt; a last reply that doesn't match gets one more model call with the schema enforced by the API (Claude's `output_config.format`, a Chat Completions `response_format`, Gemini's `responseJsonSchema`) and no tools, since llama.cpp refuses a schema beside them. The run exits 1 if the reply still doesn't match, and a schema Koda can't check stops it before the model is called. `turn/start` takes the same schema as `outputSchema`."
+  ],
+  "source": {
+   "koda-cli/src/app.rs": 11,
+   "koda-cli/src/headless.rs": 18,
+   "koda-cli/src/lib.rs": 1,
+   "koda-cli/src/output_schema.rs": 64,
+   "koda-core/src/inference.rs": 29,
+   "koda-core/src/lib.rs": 1,
+   "koda-core/src/output_schema.rs": 232,
+   "koda-core/src/session.rs": 6,
+   "koda-protocol/src/turn.rs": 7,
+   "koda-providers/src/anthropic.rs": 41,
+   "koda-providers/src/gemini.rs": 25,
+   "koda-providers/src/lib.rs": 8,
+   "koda-providers/src/openai_compat.rs": 17,
+   "koda-server/src/session.rs": 19,
+   "koda-test-utils/src/env.rs": 1,
+   "koda-tui/src/inference/select_loop.rs": 1
+  },
+  "new": [
+   "koda-cli/src/output_schema.rs",
+   "koda-core/src/output_schema.rs"
+  ],
+  "tests": {
+   "koda-cli/tests/suite/exec_protocol_test.rs": 124,
+   "koda-client/tests/turns.rs": 8,
+   "koda-core/tests/suite/cancel_test.rs": 1,
+   "koda-core/tests/suite/e2e_test.rs": 2,
+   "koda-core/tests/suite/loop_cap_test.rs": 1,
+   "koda-core/tests/suite/mcp_instructions_bootstrap_test.rs": 1,
+   "koda-core/tests/suite/session_test.rs": 1,
+   "koda-server/tests/socket.rs": 1
+  }
+ },
+ {
+  "id": "mcp-login",
+  "pr": 1736,
+  "subject": "feat(mcp): koda mcp login signs in to an MCP server with OAuth, as in Codex",
+  "message": "rmcp's auth feature does discovery, client registration, PKCE and token\nrefresh. Koda adds a one-time callback listener on 127.0.0.1, a user-only\ntoken file per server under ~/.config/koda/mcp_oauth (fully blocked to\nsandboxed commands, as the API keys are), and connections through rmcp's\nAuthClient. Protocol: mcpServer/oauth/login, mcpServer/oauth/logout,\nmcpServer/oauthLogin/completed and authStatus in the configured listing.",
+  "changelog": [
+   "- **`koda mcp login <name>` signs in to an MCP server with OAuth, as `codex mcp login` does.** For hosted servers that sign in through a browser: Koda discovers the authorization server, registers itself where the server allows it, runs the authorization-code flow with PKCE through a one-time listener on `127.0.0.1`, and stores the tokens in `~/.config/koda/mcp_oauth/<name>.json` (user-only, and fully blocked to sandboxed commands, as the API keys are). Connections then send the access token and refresh it. `koda mcp logout` forgets them, `koda mcp list` shows each HTTP server's auth, and a server that answers 401 says to run `koda mcp login`. Protocol: `mcpServer/oauth/login`, `mcpServer/oauth/logout`, `mcpServer/oauthLogin/completed`, and `authStatus` in the configured server listing."
+  ],
+  "source": {
+   "koda-cli/src/mcp_cmd.rs": 112,
+   "koda-mcp/src/client.rs": 41,
+   "koda-mcp/src/lib.rs": 1,
+   "koda-mcp/src/oauth.rs": 298,
+   "koda-protocol/src/mcp.rs": 71,
+   "koda-protocol/src/request.rs": 11,
+   "koda-protocol/src/server.rs": 2,
+   "koda-sandbox/src/defaults.rs": 2,
+   "koda-sandbox/src/policy_check.rs": 3,
+   "koda-server/src/host.rs": 46,
+   "koda-server/src/mcp.rs": 48,
+   "koda-tui/src/tui_context/mcp.rs": 1
+  },
+  "new": [
+   "koda-mcp/src/oauth.rs"
+  ],
+  "tests": {
+   "koda-client/tests/turns.rs": 61,
+   "koda-mcp/src/compat_tests.rs": 204
+  }
+ },
+ {
+  "id": "mcp-elicitation",
+  "pr": 1737,
+  "subject": "feat(mcp): an MCP server can ask the user for input mid-tool-call, as in Codex",
+  "message": "* feat(mcp): an MCP server can ask the user for input mid-tool-call, as in Codex\n\nKoda advertises MCP elicitation (form and URL mode). A server's\nelicitation/create goes to the session's Elicitor; the host asks the client\nwith mcpServer/elicitation/request (Codex's name) and returns its answer,\nor declines when nobody can answer (koda exec). The TUI asks a form's fields\none at a time in the question dialog; Esc declines.\n\n* docs(mcp): fix the Elicitor link in the elicitation module docs",
+  "changelog": [
+   "- **An MCP server can ask you for input in the middle of a tool call, as in Codex and Claude Code.** Koda now tells servers it supports MCP elicitation, form and URL mode. The TUI's question dialog asks a form's fields one at a time (choices and yes/no as numbered options, defaults on an empty answer, `Esc` to decline); `koda exec` declines, having nobody to ask. Protocol: the server request `mcpServer/elicitation/request`, answered `accept` with the values, `decline` or `cancel`."
+  ],
+  "source": {
+   "koda-cli/src/headless.rs": 8,
+   "koda-mcp/src/client.rs": 21,
+   "koda-mcp/src/elicitation.rs": 138,
+   "koda-mcp/src/lib.rs": 1,
+   "koda-mcp/src/manager.rs": 13,
+   "koda-protocol/src/mcp.rs": 45,
+   "koda-protocol/src/server.rs": 5,
+   "koda-server/src/events.rs": 12,
+   "koda-server/src/session.rs": 113,
+   "koda-tui/src/elicitation_form.rs": 315,
+   "koda-tui/src/inference/crossterm_handler.rs": 56,
+   "koda-tui/src/inference/ui_handler.rs": 17,
+   "koda-tui/src/lib.rs": 1,
+   "koda-tui/src/tui_types.rs": 3,
+   "koda-tui/src/tui_viewport.rs": 37
+  },
+  "new": [
+   "koda-mcp/src/elicitation.rs",
+   "koda-tui/src/elicitation_form.rs"
+  ],
+  "tests": {
+   "koda-cli/tests/suite/exec_protocol_test.rs": 48,
+   "koda-client/tests/turns.rs": 90
+  }
+ },
+ {
+  "id": "mcp-resources",
+  "pr": 1738,
+  "subject": "feat(mcp): the model lists and reads MCP resources, with Codex's three tools",
+  "message": "ListMcpResources, ListMcpResourceTemplates and ReadMcpResource (Codex's\nlist_mcp_resources, list_mcp_resource_templates, read_mcp_resource) come\nwith any MCP server. Read-only; a read's text is marked as the server's,\ncut at 100,000 characters, and an image comes back as an image.",
+  "changelog": [
+   "- **The model can list and read MCP resources, with Codex's three tools.** `ListMcpResources`, `ListMcpResourceTemplates` and `ReadMcpResource` (Codex's `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`) come with any MCP server. They are read-only; a read's text comes back marked as the server's, cut at 100,000 characters, and an image as an image. Before, only you could bring a resource in, with `@server:uri`."
+  ],
+  "source": {
+   "koda-core/src/tool_normalize.rs": 3,
+   "koda-core/src/tools/catalog.rs": 7,
+   "koda-core/src/tools/mod.rs": 26,
+   "koda-mcp/src/client.rs": 39,
+   "koda-mcp/src/lib.rs": 1,
+   "koda-mcp/src/manager.rs": 37,
+   "koda-mcp/src/resource_tools.rs": 236
+  },
+  "new": [
+   "koda-mcp/src/resource_tools.rs"
+  ],
+  "tests": {
+   "koda-client/tests/turns.rs": 42
+  }
+ },
+ {
+  "id": "rewind",
+  "pr": 1739,
+  "subject": "feat(session): /rewind takes the last turns out of the conversation, as in Codex",
+  "message": "Each turn stores where its messages start (a rewind record). session/rewind\ndeletes the turn's messages and turn records and everything after them, as\nCodex's thread/revert replaces a thread's history with the part before one\nturn; files stay as they are. Refused during a turn, for turns from before\nthis release, and across a compaction. The TUI's /rewind [N] takes the last\nturn or the last N out and puts the earliest prompt back in the input box.",
+  "changelog": [
+   "- **`/rewind [N]` takes the last turn, or the last N, out of the conversation, as Codex's backtrack and Claude Code's `/rewind` do.** The model won't see them again and the stored session ends before them; the earliest one's prompt comes back to the input box to edit and resend. Files stay as they are, as in Codex. Refused during a turn, for turns from before this release, and across a compaction. Protocol: `session/rewind` with `beforeTurnId`; each turn now stores where its messages start."
+  ],
+  "source": {
+   "koda-protocol/src/request.rs": 5,
+   "koda-protocol/src/session.rs": 19,
+   "koda-server/src/host.rs": 7,
+   "koda-server/src/session.rs": 100,
+   "koda-state/src/db/queries.rs": 60,
+   "koda-state/src/db/tests.rs": 80,
+   "koda-state/src/session_store.rs": 31,
+   "koda-tui/src/composer/slash_popup.rs": 5,
+   "koda-tui/src/tui_context/mod.rs": 8,
+   "koda-tui/src/tui_context/session_cmds.rs": 87
+  },
+  "new": [],
+  "tests": {
+   "koda-cli/tests/suite/tui_pty_test.rs": 31,
+   "koda-client/tests/turns.rs": 48
+  }
+ },
+ {
+  "id": "mcp-scopes",
+  "pr": 1743,
+  "subject": "feat(mcp): koda mcp login --scopes, and koda exec says why a server didn't start, as in Codex",
+  "message": "",
+  "changelog": [
+   "- **`koda mcp login --scopes` asks an MCP server for fewer permissions, as `codex mcp login --scopes` does.** `--scopes read,search` names the OAuth scopes to request; `scopes = [...]` in the server's `config.toml` table saves them, and `mcpServer/oauth/login` takes them. Without either, Koda asks for every scope the server advertises, as before and as Codex does.",
+   "- **`omit_tools_from` and `tool_input_schema_max_bytes` work in `config.toml`.** Koda documented both for an MCP server's table and ignored them there, with an \"Unknown key\" warning.",
+   "- **`koda exec` says why an MCP server didn't start, as `codex exec` does.** The text output prints it on stderr (\"MCP server 'hf' unavailable: hf refused the connection; it needs a sign-in: run `koda mcp login hf`\"); before, the run went on without the server's tools and said nothing, and the model was told only that no server of that name was connected. The model and `/mcp` now get the reason too. A failure quotes the server's address without its query, so a key in the URL stays out."
+  ],
+  "source": {
+   "koda-cli/src/headless.rs": 19,
+   "koda-cli/src/mcp_cmd.rs": 12,
+   "koda-config/src/lib.rs": 13,
+   "koda-config/src/mcp_json.rs": 3,
+   "koda-config/src/tests.rs": 3,
+   "koda-mcp/src/client.rs": 6,
+   "koda-mcp/src/config.rs": 9,
+   "koda-mcp/src/manager.rs": 94,
+   "koda-mcp/src/oauth.rs": 10,
+   "koda-mcp/src/resource_tools.rs": 1,
+   "koda-protocol/src/mcp.rs": 8,
+   "koda-server/src/host.rs": 3,
+   "koda-server/src/mcp.rs": 55
+  },
+  "new": [
+   "koda-mcp/src/oauth.rs",
+   "koda-mcp/src/resource_tools.rs"
+  ],
+  "tests": {
+   "koda-cli/tests/suite/mcp_cmd_test.rs": 21,
+   "koda-cli/tests/suite/mcp_config_flag_test.rs": 61,
+   "koda-client/tests/turns.rs": 1,
+   "koda-core/tests/suite/mcp_instructions_bootstrap_test.rs": 1,
+   "koda-mcp/src/compat_tests.rs": 34,
+   "koda-mcp/tests/http_transport.rs": 2
+  }
+ }
+]

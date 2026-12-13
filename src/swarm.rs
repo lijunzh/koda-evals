@@ -85,7 +85,7 @@ pub struct Planner {
 
 impl Planner {
     /// The planner as an arm, for [`exec`].
-    fn arm(&self) -> Arm {
+    pub(crate) fn arm(&self) -> Arm {
         Arm {
             provider: self.provider.clone(),
             model: self.model.clone(),
@@ -788,7 +788,7 @@ pub fn plan_pieces(plan: &Plan, koda_repo: &Path, keystore: &Path) -> Result<()>
         &Launch {
             bin: &prepared.koda_bin,
             arm: &arm,
-            plan,
+            max_context_tokens: plan.max_context_tokens,
             keys: &keys,
             project: &wt,
             config: &config,
@@ -848,7 +848,7 @@ pub fn plan_pieces(plan: &Plan, koda_repo: &Path, keystore: &Path) -> Result<()>
 }
 
 /// A reply inside a ```json fence, unwrapped.
-fn unfence(s: &str) -> &str {
+pub(crate) fn unfence(s: &str) -> &str {
     let s = s.trim();
     let Some(rest) = s.strip_prefix("```") else {
         return s;
@@ -1036,45 +1036,45 @@ pub fn grade(plan: &Plan, arm_name: &str, dir: &Path, record: bool) -> Result<()
 // ---------------------------------------------------------------- running koda
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
-struct Session {
-    usage: Usage,
-    usd: f64,
-    wall_secs: u64,
-    exit: Option<i32>,
+pub(crate) struct Session {
+    pub(crate) usage: Usage,
+    pub(crate) usd: f64,
+    pub(crate) wall_secs: u64,
+    pub(crate) exit: Option<i32>,
     /// `usd`, `minutes`, `arm_total`: why the driver stopped it, if it did.
-    stopped: Option<String>,
-    turn_status: Option<String>,
-    error: Option<String>,
-    session_id: Option<String>,
+    pub(crate) stopped: Option<String>,
+    pub(crate) turn_status: Option<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) session_id: Option<String>,
     /// The session's last reply (`exec/summary`'s `response`).
-    response: Option<String>,
+    pub(crate) response: Option<String>,
 }
 
-struct Launch<'a> {
-    bin: &'a Path,
-    arm: &'a Arm,
-    plan: &'a Plan,
-    keys: &'a BTreeMap<String, String>,
-    project: &'a Path,
-    config: &'a Path,
-    out: &'a Path,
-    prompt: String,
-    usd_limit: f64,
-    minutes: u64,
-    turn_token_budget: Option<u64>,
+pub(crate) struct Launch<'a> {
+    pub(crate) bin: &'a Path,
+    pub(crate) arm: &'a Arm,
+    pub(crate) max_context_tokens: u64,
+    pub(crate) keys: &'a BTreeMap<String, String>,
+    pub(crate) project: &'a Path,
+    pub(crate) config: &'a Path,
+    pub(crate) out: &'a Path,
+    pub(crate) prompt: String,
+    pub(crate) usd_limit: f64,
+    pub(crate) minutes: u64,
+    pub(crate) turn_token_budget: Option<u64>,
     /// Continue this session (`koda exec resume`) instead of starting one.
-    resume: Option<String>,
+    pub(crate) resume: Option<String>,
     /// The stem of this turn's files in `out`: `transcript`, `transcript-2`.
-    stem: String,
+    pub(crate) stem: String,
     /// Koda's trust mode: `auto` for workers, `plan` for the planner.
-    mode: &'static str,
+    pub(crate) mode: &'static str,
     /// `--output-schema`: the JSON Schema the last reply must match.
-    output_schema: Option<PathBuf>,
+    pub(crate) output_schema: Option<PathBuf>,
 }
 
 /// Run one `koda exec --json`, stopping it at its dollar or time limit or
 /// when `halt` is set. Its stdout is kept as `transcript.ndjson`.
-fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
+pub(crate) fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
     std::fs::create_dir_all(l.config)?;
     std::fs::create_dir_all(l.out)?;
     std::fs::write(l.out.join(format!("{}.prompt.md", l.stem)), &l.prompt)?;
@@ -1087,10 +1087,7 @@ fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
         .args(["--model", &l.arm.model])
         .arg("--project-root")
         .arg(l.project)
-        .args([
-            "--max-context-tokens",
-            &l.plan.max_context_tokens.to_string(),
-        ]);
+        .args(["--max-context-tokens", &l.max_context_tokens.to_string()]);
     if let Some(url) = &l.arm.base_url {
         cmd.args(["--base-url", url]);
     }
@@ -1876,7 +1873,7 @@ fn load_state(dirs: &Dirs) -> Result<(Prepared, Vec<Piece>)> {
     Ok((prepared, pieces))
 }
 
-fn keystore_keys(keystore: &Path) -> Result<BTreeMap<String, String>> {
+pub(crate) fn keystore_keys(keystore: &Path) -> Result<BTreeMap<String, String>> {
     let keys = keys::keys_for_child(keystore)?;
     for (name, value) in &keys {
         if keys::looks_wrong(name, value) {
@@ -2093,7 +2090,7 @@ fn one_piece(
         &Launch {
             bin: &prepared.koda_bin,
             arm,
-            plan,
+            max_context_tokens: plan.max_context_tokens,
             keys,
             project: &wt,
             config: &config,
@@ -2218,7 +2215,7 @@ fn run_control(plan: &Plan, arm_name: &str, koda_repo: &Path, keystore: &Path) -
             &Launch {
                 bin: &prepared.koda_bin,
                 arm,
-                plan,
+                max_context_tokens: plan.max_context_tokens,
                 keys: &keys,
                 project: &wt,
                 config: &config,
@@ -2595,7 +2592,7 @@ fn graded_arms(dirs: &Dirs, plan: &Plan) -> Vec<String> {
 /// unix socket path, and one koda's sandbox lets commands write.
 const SHORT_TMP: &str = "/tmp";
 
-fn cargo(dir: &Path, target: &Path, args: &[&str]) -> Result<std::process::Output> {
+pub(crate) fn cargo(dir: &Path, target: &Path, args: &[&str]) -> Result<std::process::Output> {
     Command::new("cargo")
         .args(args)
         .current_dir(dir)
@@ -2624,7 +2621,7 @@ fn git(repo: &Path, head: &[&str], path: Option<&Path>, tail: &[&str]) -> Result
     Ok(())
 }
 
-fn git_out(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git_out(dir: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
     if !out.status.success() {
         bail!(
