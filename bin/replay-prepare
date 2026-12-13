@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Build a release replay's two trees from a koda checkout: the prepared base
+# an agent starts from, and the reference its work is compared with.
+#
+# A replay asks an agent to rebuild the features one koda release added. The
+# prepared base is that release with the feature commits left out: the
+# earlier release, plus the later one's manifests, lock file and docs (so no
+# agent picks crates or writes docs; the docs are the spec), plus the
+# release's commits that aren't features. The reference is the base with the
+# feature commits back, and must come out as the release itself, tree for
+# tree; the script stops if it doesn't.
+#
+# The replay's folder holds `replay.env` (the commits and paths) and may hold
+# `tests-shown.patch` and `tests-hidden.patch`: tests added to the release's
+# own. With --tests the reference gets both, which is what work is graded
+# against; the base never gets either.
+#
+# Usage: bin/replay-prepare [--tests] <replay folder> <koda checkout> <out folder>
+#   out/base  the prepared base, a detached worktree of the koda checkout
+#   out/ref   the reference, likewise
+set -euo pipefail
+tests=0; [ "${1:-}" = "--tests" ] && { tests=1; shift; }
+[ $# -eq 3 ] || { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2; }
+replay="$(cd "$1" && pwd)"; koda="$(cd "$2" && pwd)"; out="$3"
+# shellcheck source=/dev/null
+. "$replay/replay.env"
+mkdir -p "$out"; out="$(cd "$out" && pwd)"
+[ ! -e "$out/base" ] && [ ! -e "$out/ref" ] || { echo "replay-prepare: $out/base or $out/ref exists" >&2; exit 1; }
+
+commit() { git -c user.name=replay -c user.email=replay@localhost commit -q "$@"; }
+# Cherry-pick $1 without what the base already has from the release.
+pick() {
+  git cherry-pick --no-commit "$1" >/dev/null 2>&1 || true
+  git checkout -q "$fixed" -- "${FROM_RELEASE[@]}"
+  local unmerged; unmerged="$(git diff --name-only --diff-filter=U)"
+  [ -z "$unmerged" ] || { echo "replay-prepare: $1 conflicts in: $unmerged" >&2; exit 1; }
+  commit -m "$(git log -1 --format=%s "$1")"
+}
+
+git -C "$koda" worktree add -q --detach "$out/base" "$EARLIER"
+cd "$out/base"
+git checkout -q "$RELEASE" -- "${FROM_RELEASE[@]}"
+commit -m "Prepared base: $EARLIER with $RELEASE's manifests, lock file and docs"
+fixed="$(git rev-parse HEAD)"
+for c in "${KEPT[@]}"; do pick "$c"; done
+base="$(git rev-parse HEAD)"
+
+git -C "$koda" worktree add -q --detach "$out/ref" "$base"
+cd "$out/ref"
+for c in "${FEATURES[@]}"; do pick "$c"; done
+[ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$RELEASE^{tree}")" ] || {
+  echo "replay-prepare: the reference isn't $RELEASE:" >&2
+  git diff --stat HEAD "$RELEASE" >&2; exit 1; }
+
+if [ "$tests" = 1 ]; then
+  for patch in tests-shown.patch tests-hidden.patch; do
+    [ -f "$replay/$patch" ] || continue
+    git apply --index "$replay/$patch"
+    commit -m "Replay tests: $patch"
+  done
+fi
+echo "base $base  $out/base"
+echo "ref  $(git rev-parse HEAD)  $out/ref"

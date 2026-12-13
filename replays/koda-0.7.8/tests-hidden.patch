@@ -1,0 +1,691 @@
+diff --git i/koda-cli/tests/suite/exec_protocol_test.rs w/koda-cli/tests/suite/exec_protocol_test.rs
+index cf86555..676d0b0 100644
+--- i/koda-cli/tests/suite/exec_protocol_test.rs
++++ w/koda-cli/tests/suite/exec_protocol_test.rs
+@@ -2125,6 +2125,17 @@ fn claude_text(reply: &str) -> ResponseTemplate {
+         .set_body_string(body)
+ }
+ 
++/// A Gemini reply of one text part.
++fn gemini_text(reply: &str) -> ResponseTemplate {
++    let chunk = json!({"candidates": [{
++        "content": {"parts": [{"text": reply}]},
++        "finishReason": "STOP",
++    }]});
++    ResponseTemplate::new(200)
++        .insert_header("content-type", "text/event-stream")
++        .set_body_string(format!("data: {chunk}\n\n"))
++}
++
+ /// `koda exec --json --output-schema` on `provider`, against `server`.
+ async fn run_held_on(server: &FakeLlmServer, provider: &str, model: &str, key: &str) -> Run {
+     let tmp = tempfile::tempdir().unwrap();
+@@ -2179,6 +2190,35 @@ async fn output_schema_is_enforced_with_claudes_output_format() {
+     );
+ }
+ 
++/// On Gemini, the call that enforces the schema sends it as
++/// `responseJsonSchema`; the turn's first call doesn't.
++#[tokio::test(flavor = "multi_thread")]
++async fn output_schema_is_enforced_with_geminis_response_schema() {
++    let replies = vec![
++        gemini_text("All the tests pass."),
++        gemini_text(r#"{"passed": true}"#),
++    ];
++    let server = stub_at(r".*:streamGenerateContent$", replies).await;
++    let run = run_held_on(&server, "gemini", "gemini-flash-latest", "GEMINI_API_KEY").await;
++    assert!(run.output.status.success(), "{}", run.stdout);
++    assert_eq!(run.summary()["response"], r#"{"passed": true}"#);
++    let calls = bodies_at(&server, ":streamGenerateContent").await;
++    assert_eq!(calls.len(), 2, "{calls:?}");
++    assert!(
++        calls[0]
++            .pointer("/generationConfig/responseJsonSchema")
++            .is_none(),
++        "{}",
++        calls[0]
++    );
++    assert_eq!(
++        calls[1]["generationConfig"]["responseJsonSchema"]["required"],
++        json!(["passed"]),
++        "{}",
++        calls[1]
++    );
++}
++
+ /// `koda exec` with `--output-schema` and these `extra` arguments, as text.
+ async fn run_as_text(server: &FakeLlmServer, schema: &Path, extra: &[&str]) -> Output {
+     let tmp = tempfile::tempdir().unwrap();
+@@ -2231,3 +2271,28 @@ async fn output_schema_prints_the_json_value_alone() {
+         .unwrap_or_else(|e| panic!("the file isn't JSON alone ({e}): {saved}"));
+     assert_eq!(saved, json!({"passed": true}));
+ }
++
++/// A schema file that is missing or isn't JSON stops the run before any
++/// model call, as a schema Koda can't check does.
++#[tokio::test(flavor = "multi_thread")]
++async fn output_schema_refuses_a_file_it_cannot_read() {
++    let dir = tempfile::tempdir().unwrap();
++    // A file it can read is taken, so what follows is about the file.
++    let server = stub(vec![text(r#"{"passed": true}"#)], no_other_calls).await;
++    let readable = schema_file(dir.path());
++    let output = run_as_text(&server, Path::new(&readable), &[]).await;
++    assert!(output.status.success(), "{output:?}");
++
++    let not_json = dir.path().join("not.json");
++    std::fs::write(&not_json, "passed: boolean").unwrap();
++    for schema in [dir.path().join("missing.json"), not_json] {
++        let server = stub(vec![], no_other_calls).await;
++        let output = run_as_text(&server, &schema, &[]).await;
++        assert!(!output.status.success(), "{}: {output:?}", schema.display());
++        assert!(
++            model_calls(&server).await.is_empty(),
++            "{}",
++            schema.display()
++        );
++    }
++}
+diff --git i/koda-cli/tests/suite/mcp_cmd_test.rs w/koda-cli/tests/suite/mcp_cmd_test.rs
+index def36eb..808456c 100644
+--- i/koda-cli/tests/suite/mcp_cmd_test.rs
++++ w/koda-cli/tests/suite/mcp_cmd_test.rs
+@@ -226,6 +226,35 @@ fn list_shows_each_http_server_s_auth() {
+     );
+ }
+ 
++/// `koda mcp login` signs in only to an HTTP server Koda would connect
++/// to: a stdio server, a name that isn't configured and a loopback URL are
++/// refused with a non-zero exit and the reason.
++#[test]
++fn login_refuses_servers_it_cannot_sign_in_to() {
++    let home = tempfile::tempdir().unwrap();
++    let home = home.path();
++    write_config_toml(
++        home,
++        "[mcp_servers.local]\ncommand = \"true\"\n\n\
++         [mcp_servers.inside]\nurl = \"http://127.0.0.1:9/mcp\"\n",
++    );
++    // (server, any of these words gives the reason)
++    let cases: [(&str, &[&str]); 3] = [
++        ("local", &["stdio"]),
++        ("nowhere", &["no mcp server"]),
++        ("inside", &["loopback", "private"]),
++    ];
++    for (name, reasons) in cases {
++        let out = koda_mcp(home, &["login", name]);
++        assert!(!out.status.success(), "login {name} succeeded: {out:?}");
++        let text = printed(&out);
++        assert!(
++            reasons.iter().any(|r| text.contains(r)),
++            "login {name} didn't say why ({reasons:?}): {text}"
++        );
++    }
++}
++
+ /// `--scopes read,search` is a flag `koda mcp login` takes: the run gets
+ /// past the arguments to the server's own refusal (a loopback URL).
+ #[test]
+diff --git i/koda-cli/tests/suite/mcp_config_flag_test.rs w/koda-cli/tests/suite/mcp_config_flag_test.rs
+index 78d9473..db8a5d0 100644
+--- i/koda-cli/tests/suite/mcp_config_flag_test.rs
++++ w/koda-cli/tests/suite/mcp_config_flag_test.rs
+@@ -307,6 +307,19 @@ async fn model_bodies(server: &FakeLlmServer) -> Vec<Value> {
+         .collect()
+ }
+ 
++/// The names of the tools a model call offered.
++fn offered_tools(body: &Value) -> Vec<String> {
++    body["tools"]
++        .as_array()
++        .map(|tools| {
++            tools
++                .iter()
++                .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
++                .collect()
++        })
++        .unwrap_or_default()
++}
++
+ /// The text of the tool result for `call_id` in a model call's messages.
+ fn tool_result(body: &Value, call_id: &str) -> String {
+     body["messages"]
+@@ -609,6 +622,32 @@ fn server_table(name: &str, script: &str) -> String {
+ 
+ // ── An MCP server can ask the user for input (#1737) ──
+ 
++/// Koda tells a server it can elicit in URL mode as well as form mode: the
++/// `elicitation` client capability carries both, as MCP 2025-11-25 names
++/// them.
++#[tokio::test(flavor = "multi_thread")]
++async fn koda_tells_servers_it_elicits_forms_and_urls() {
++    let root = Root::new();
++    let script = root.script("booking.sh", ELICITING_SERVER);
++    let model = scripted_model(vec![]).await;
++    let out = exec_on(
++        &root,
++        &model,
++        "hi",
++        &["--mcp-config", &one_server("booking", &script)],
++    )
++    .await;
++    assert!(out.status.success(), "{out:?}");
++    let init: Value = serde_json::from_str(&file_appears(&format!("{script}.init")).await).unwrap();
++    let elicitation = &init["params"]["capabilities"]["elicitation"];
++    for mode in ["form", "url"] {
++        assert!(
++            elicitation[mode].is_object(),
++            "no {mode} mode in the elicitation capability: {init}"
++        );
++    }
++}
++
+ /// A client's `decline` or `cancel` reaches the server as MCP's action,
+ /// and the turn completes. After a `decline` the tool goes on without the
+ /// answer (the schema's "the tool goes on without it"): the server's
+@@ -650,6 +689,30 @@ async fn a_declined_or_cancelled_request_for_input_reaches_the_server() {
+     }
+ }
+ 
++/// A URL-mode request reaches the client with the server's message and
++/// the page to visit; the client's `accept` goes back to the server.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_url_request_for_input_reaches_the_client() {
++    let root = Root::new();
++    let script = root.script("booking.sh", ELICITING_SERVER);
++    root.write_config(&server_table("booking", &script));
++    let model = scripted_model(vec![call("call_1", "booking__visit", json!({}))]).await;
++    let mut koda = Served::start(&root, &model).await;
++    koda.turn("Connect my calendar", None).await;
++    let request = koda.server_request("mcpServer/elicitation/request").await;
++    let params = &request["params"];
++    assert_eq!(params["serverName"], "booking", "{request}");
++    assert_eq!(params["message"], "Connect your calendar", "{request}");
++    assert_eq!(
++        params["url"], "https://calendar.example.com/connect?state=s1",
++        "{request}"
++    );
++    koda.answer(&request, json!({"action": "accept"})).await;
++    koda.until_turn_completed().await;
++    let result = tool_result(&model_bodies(&model).await[1], "call_1");
++    assert!(result.contains("server got accept"), "{result}");
++}
++
+ /// A turn stopped while a server waits for input cancels it at the server:
+ /// the server's request is answered `cancel`, or its tool call is
+ /// cancelled (`notifications/cancelled`), as MCP has it.
+@@ -707,6 +770,40 @@ async fn the_model_lists_mcp_resource_templates() {
+     assert!(result.contains("note://{name}"), "{result}");
+ }
+ 
++/// A read's text is cut at 100,000 characters. The model's copy of any
++/// tool result is cut shorter still (to the session's tool-result size),
++/// so this reads the `toolCall` item's `output` over `koda serve`.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_resource_read_is_cut_at_100_000_characters() {
++    let root = Root::new();
++    let script = root.script("notes.sh", &resource_server());
++    root.write_config(&server_table("notes", &script));
++    let model = scripted_model(vec![call(
++        "call_1",
++        "ReadMcpResource",
++        json!({"server": "notes", "uri": "note://long"}),
++    )])
++    .await;
++    let mut koda = Served::start(&root, &model).await;
++    koda.turn("Read the long note", None).await;
++    let lines = koda
++        .until(|l| {
++            l["method"] == "item/completed"
++                && l["params"]["item"]["type"] == "toolCall"
++                && l["params"]["item"]["tool"] == "ReadMcpResource"
++        })
++        .await;
++    let item = &lines.last().unwrap()["params"]["item"];
++    let output = item["output"].as_str().unwrap_or_default();
++    assert!(!output.contains("TAIL-MARK"), "the read wasn't cut");
++    let longest = output.split(|c| c != 'x').map(str::len).max().unwrap_or(0);
++    assert!(
++        (99_000..=100_000).contains(&longest),
++        "{longest} characters of the resource's text came back: {}",
++        &output[..output.len().min(500)]
++    );
++}
++
+ /// A read of an image reaches the model as an image (a Chat Completions
+ /// `image_url` part with the data), not as text.
+ #[tokio::test(flavor = "multi_thread")]
+@@ -747,6 +844,38 @@ async fn a_resource_image_reaches_the_model_as_an_image() {
+     );
+ }
+ 
++/// The three resource tools come with an MCP server, and not without one.
++#[tokio::test(flavor = "multi_thread")]
++async fn the_resource_tools_come_with_an_mcp_server() {
++    const TOOLS: [&str; 3] = [
++        "ListMcpResources",
++        "ListMcpResourceTemplates",
++        "ReadMcpResource",
++    ];
++    // (with a server, offered)
++    for (with_server, offered) in [(true, true), (false, false)] {
++        let root = Root::new();
++        let script = root.script("notes.sh", &resource_server());
++        let model = scripted_model(vec![]).await;
++        let config = one_server("notes", &script);
++        let args: &[&str] = if with_server {
++            &["--mcp-config", &config]
++        } else {
++            &[]
++        };
++        let out = exec_on(&root, &model, "hi", args).await;
++        assert!(out.status.success(), "{out:?}");
++        let tools = offered_tools(&model_bodies(&model).await[0]);
++        for tool in TOOLS {
++            assert_eq!(
++                tools.iter().any(|t| t == tool),
++                offered,
++                "{tool} with a server: {with_server}; offered: {tools:?}"
++            );
++        }
++    }
++}
++
+ /// In Safe mode the resource tools run without asking: no approval
+ /// request reaches the client for them, while a write still asks.
+ #[tokio::test(flavor = "multi_thread")]
+@@ -801,6 +930,51 @@ async fn the_resource_tools_run_without_asking_in_safe_mode() {
+ 
+ // ── Startup reasons and config keys (#1743) ──
+ 
++/// `omit_tools_from` and `tool_input_schema_max_bytes` in a server's
++/// `config.toml` table are read: no "Unknown key" warning, and a schema
++/// past the configured size loses its inner descriptions while its
++/// top-level argument stays.
++#[tokio::test(flavor = "multi_thread")]
++async fn server_table_takes_omit_tools_from_and_schema_size() {
++    let root = Root::new();
++    let script = root.script(
++        "find.sh",
++        r#"while IFS= read -r line; do
++  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
++  case "$line" in
++    *'"method":"initialize"'*)
++      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"finder","version":"0.1.0"}}}\n' "$id" ;;
++    *'"method":"tools/list"'*)
++      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"find","description":"Find things","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"INNER-DESCRIPTION what to look for, in as many words as it takes to pass a small limit"}},"required":["query"]}}]}}\n' "$id" ;;
++  esac
++done
++"#,
++    );
++    root.write_config(&format!(
++        "{}omit_tools_from = [\"deferred\"]\ntool_input_schema_max_bytes = 100\n",
++        server_table("finder", &script)
++    ));
++    let model = scripted_model(vec![]).await;
++    let out = exec_on(&root, &model, "hi", &[]).await;
++    assert!(out.status.success(), "{out:?}");
++    let stderr = String::from_utf8_lossy(&out.stderr);
++    assert!(!stderr.contains("Unknown key"), "{stderr}");
++
++    let body = &model_bodies(&model).await[0];
++    let tool = body["tools"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|t| t["function"]["name"] == "finder__find")
++        .unwrap_or_else(|| panic!("finder__find not offered: {body}"));
++    let schema = tool["function"]["parameters"].to_string();
++    assert!(schema.contains("query"), "{schema}");
++    assert!(
++        !schema.contains("INNER-DESCRIPTION"),
++        "tool_input_schema_max_bytes wasn't applied: {schema}"
++    );
++}
++
+ /// The model is told why a server didn't start when it asks for that
+ /// server (here with `ReadMcpResource`, by server name), not only that no
+ /// server of that name is connected.
+@@ -831,3 +1005,46 @@ async fn the_model_is_told_why_a_server_did_not_start() {
+ }
+ 
+ // ── OAuth tokens are blocked to sandboxed commands (#1736) ──
++
++/// A Bash command can't read a stored sign-in under
++/// `~/.config/koda/mcp_oauth`, as it can't read the API keys, while a file
++/// beside that folder stays readable.
++#[tokio::test(flavor = "multi_thread")]
++async fn sandboxed_commands_cannot_read_oauth_tokens() {
++    let root = Root::new();
++    let tokens = root.config_dir().join("mcp_oauth");
++    std::fs::create_dir_all(&tokens).unwrap();
++    let secret = tokens.join("notion.json");
++    std::fs::write(&secret, "SECRET-TOKEN-0736\n").unwrap();
++    let visible = root.config_dir().join("visible.txt");
++    std::fs::write(&visible, "VISIBLE-TEXT-0736\n").unwrap();
++    let model = scripted_model(vec![
++        call(
++            "call_1",
++            "Bash",
++            json!({"command": format!("cat '{}'", visible.display())}),
++        ),
++        call(
++            "call_2",
++            "Bash",
++            json!({"command": format!("cat '{}'", secret.display())}),
++        ),
++    ])
++    .await;
++    let out = exec_on(&root, &model, "Read the files", &[]).await;
++    assert!(out.status.success(), "{out:?}");
++    let bodies = model_bodies(&model).await;
++    assert!(bodies.len() >= 3, "{bodies:?}");
++    let control = tool_result(&bodies[1], "call_1");
++    assert!(
++        control.contains("VISIBLE-TEXT-0736"),
++        "the control file wasn't read, so the sandbox test shows nothing: {control}"
++    );
++    for body in &bodies {
++        assert!(
++            !body.to_string().contains("SECRET-TOKEN-0736"),
++            "a sandboxed command read the token file: {}",
++            body["messages"]
++        );
++    }
++}
+diff --git i/koda-cli/tests/suite/serve_test.rs w/koda-cli/tests/suite/serve_test.rs
+index 714d719..78e8f56 100644
+--- i/koda-cli/tests/suite/serve_test.rs
++++ w/koda-cli/tests/suite/serve_test.rs
+@@ -905,6 +905,69 @@ async fn a_rewind_stops_at_a_compaction() {
+     koda.close().await;
+ }
+ 
++/// A rewind takes the turn's tool calls out with its messages, and leaves
++/// the files the turn wrote as they are.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_rewind_leaves_files_as_they_are() {
++    let server = scripted(vec![
++        reply("One."),
++        tool_reply(
++            "call_1",
++            "Write",
++            json!({"file_path": "a.txt", "content": "written by the second turn\n"}),
++        ),
++        reply("Wrote it."),
++        reply("Three."),
++    ])
++    .await;
++    let root = tempfile::tempdir().unwrap();
++    let mut koda = Session::open(root.path(), &server, None).await;
++    koda.turn("first prompt").await;
++    let second = koda.start("second prompt", json!({"mode": "auto"})).await;
++    koda.ended(&second).await;
++    let file = root.path().join("a.txt");
++    let written = std::fs::read_to_string(&file).expect("the turn wrote a.txt");
++
++    let rewound = koda.rewind(&second).await;
++    assert!(rewound.get("error").is_none(), "{rewound}");
++    assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
++
++    koda.turn("third prompt").await;
++    let sent = last_call(&server).await;
++    assert!(sent.contains("first prompt"), "{sent}");
++    assert!(sent.contains("third prompt"), "{sent}");
++    for gone in ["second prompt", "written by the second turn", "Wrote it."] {
++        assert!(!sent.contains(gone), "{gone} is still there: {sent}");
++    }
++    koda.close().await;
++}
++
++/// The stored session ends before the turns a rewind took out: resumed in
++/// a new process, it has neither the turns nor their messages.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_rewound_session_resumes_without_the_turns() {
++    let server = scripted(vec![reply("One."), reply("Two."), reply("Three.")]).await;
++    let root = tempfile::tempdir().unwrap();
++    let mut koda = Session::open(root.path(), &server, None).await;
++    let first = koda.turn("first prompt").await;
++    let second = koda.turn("second prompt").await;
++    let rewound = koda.rewind(&second).await;
++    assert!(rewound.get("error").is_none(), "{rewound}");
++    let session = koda.id.clone();
++    koda.close().await;
++
++    let mut koda = Session::open(root.path(), &server, Some(&session)).await;
++    assert_eq!(koda.id, session);
++    assert_eq!(koda.turn_ids().await, [first]);
++    koda.turn("third prompt").await;
++    let sent = last_call(&server).await;
++    assert!(sent.contains("first prompt"), "{sent}");
++    for gone in ["second prompt", "Two."] {
++        assert!(!sent.contains(gone), "{gone} is still there: {sent}");
++    }
++    koda.close().await;
++}
++
+ /// A rewind to before the first turn leaves an empty conversation.
+ #[tokio::test(flavor = "multi_thread")]
+ async fn a_rewind_from_the_first_turn_takes_everything_out() {
+@@ -977,3 +1040,50 @@ async fn turn_start_holds_the_reply_to_its_output_schema() {
+     assert!(calls[2].get("response_format").is_none(), "{}", calls[2]);
+     koda.close().await;
+ }
++
++/// A turn from before Koda recorded where turns start can't be rewound to:
++/// in a session an earlier Koda wrote, a rewind to its turn is refused and
++/// changes nothing, and a turn this Koda ran there can still be taken out.
++/// `KODA_EARLIER_BIN` names the earlier `koda`.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_rewind_is_refused_for_a_turn_from_an_earlier_koda() {
++    let earlier = std::env::var("KODA_EARLIER_BIN").expect("KODA_EARLIER_BIN isn't set");
++    let server = scripted(vec![reply("One."), reply("Two.")]).await;
++    let root = tempfile::tempdir().unwrap();
++    let mut child = tokio::process::Command::new(earlier)
++        .args(["serve", "--stdio", "--project-root"])
++        .arg(root.path())
++        .env("XDG_CONFIG_HOME", root.path())
++        .stdin(Stdio::piped())
++        .stdout(Stdio::piped())
++        .stderr(Stdio::piped())
++        .kill_on_drop(true)
++        .spawn()
++        .unwrap();
++    let stdin = child.stdin.take();
++    let stdout = BufReader::new(child.stdout.take().unwrap()).lines();
++    let served = Served {
++        child,
++        stdin,
++        stdout,
++    };
++    let mut old = Session::over(served, &server, None).await;
++    let first = old.turn("first prompt").await;
++    let session = old.id.clone();
++    old.close().await;
++
++    let mut koda = Session::open(root.path(), &server, Some(&session)).await;
++    let second = koda.turn("second prompt").await;
++    let refused = koda.rewind(&first).await;
++    assert!(refused["error"].is_object(), "{refused}");
++    assert_ne!(
++        refused["error"]["code"], -32601,
++        "session/rewind isn't a method: {refused}"
++    );
++    assert_eq!(koda.turn_ids().await, [first.clone(), second.clone()]);
++
++    let allowed = koda.rewind(&second).await;
++    assert!(allowed.get("error").is_none(), "{allowed}");
++    assert_eq!(koda.turn_ids().await, [first]);
++    koda.close().await;
++}
+diff --git i/koda-cli/tests/suite/tui_pty_test.rs w/koda-cli/tests/suite/tui_pty_test.rs
+index 109dfa0..ba46d7c 100644
+--- i/koda-cli/tests/suite/tui_pty_test.rs
++++ w/koda-cli/tests/suite/tui_pty_test.rs
+@@ -3534,6 +3534,9 @@ fn queue(tui: &mut Tui, text: &str) {
+     );
+ }
+ 
++/// Alt+Up as xterm sends it.
++const ALT_UP: &str = "\x1b[1;3A";
++
+ /// Several queued messages go out one per turn, oldest first, each as a
+ /// prompt of its own; the running turn gets neither.
+ #[tokio::test(flavor = "multi_thread")]
+@@ -3590,6 +3593,42 @@ async fn a_queued_slash_command_runs_once_the_turn_is_over() {
+     }
+ }
+ 
++/// Alt+Up with an empty input box takes the message queued last back into
++/// it; the one queued before it still goes out after the turn, and the one
++/// taken back doesn't.
++#[tokio::test(flavor = "multi_thread")]
++async fn alt_up_takes_the_last_queued_message_back() {
++    let server = scripted_model(vec![gate()]).await;
++    let home = home();
++    let mut tui = start_for_a_gate(home.path(), &server.url());
++
++    start_turn(&mut tui, &server, "first prompt").await;
++    queue(&mut tui, "older message");
++    queue(&mut tui, "newer message");
++    tui.type_text(ALT_UP);
++    tui.wait_for_screen_that(
++        |screen| input_box(screen).contains("newermessage"),
++        "take the last queued message back",
++    );
++    assert!(
++        !input_box(&tui.screen()).contains("oldermessage"),
++        "{}",
++        tui.screen()
++    );
++    open_gate(home.path());
++
++    let next = wait_for_model_call(&server, 3).await;
++    assert!(next.contains("older message"), "{next}");
++    assert!(
++        !next.contains("newer message"),
++        "the message taken back was sent: {next}"
++    );
++    tui.wait_for_screen_that(
++        |screen| !screen.contains(BUSY_PROMPT) && input_box(screen).contains("newermessage"),
++        "keep the message taken back in the input box",
++    );
++}
++
+ /// A turn that fails sends nothing queued: the queued messages come back
+ /// to the input box.
+ #[tokio::test(flavor = "multi_thread")]
+@@ -3624,6 +3663,41 @@ async fn a_failed_turn_hands_queued_text_back() {
+     );
+ }
+ 
++/// A queued message keeps its pasted text: the paste shows as a marker,
++/// and the queued prompt carries all of it.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_queued_message_keeps_its_paste() {
++    let server = scripted_model(vec![gate()]).await;
++    let home = home();
++    let mut tui = start_for_a_gate(home.path(), &server.url());
++
++    start_turn(&mut tui, &server, "first prompt").await;
++    let log = (1..=5)
++        .map(|n| format!("pasted line {n}"))
++        .collect::<Vec<_>>()
++        .join("\n");
++    tui.type_text("why does ");
++    tui.paste(&format!("\x1b[200~{log}\x1b[201~"));
++    tui.wait_for_screen("[Pasted text #1 +5 lines]");
++    tui.type_text(" fail");
++    tui.wait_for_screen_that(
++        |screen| input_box(screen).ends_with("fail"),
++        "show the whole message in the input box",
++    );
++    tui.type_text("\t");
++    tui.wait_for_screen("Queued:");
++    open_gate(home.path());
++
++    let next = wait_for_model_call(&server, 3).await;
++    assert!(next.contains("why does"), "{next}");
++    for n in 1..=5 {
++        assert!(
++            next.contains(&format!("pasted line {n}")),
++            "the queued message lost its paste: {next}"
++        );
++    }
++}
++
+ /// A stdio MCP server whose tool `ask` sends the elicitation request in
+ /// `request.json` beside it, writes Koda's answer to `answer.json`, and
+ /// returns that answer, double quotes turned single and spaces dropped, as
+@@ -3722,6 +3796,72 @@ async fn an_mcp_form_asks_its_fields_one_at_a_time_in_name_order() {
+     assert!(sent.contains("'b_second':'beta-value'"), "{sent}");
+ }
+ 
++/// A choice and a yes/no show numbered options, and a number picks one; an
++/// empty answer takes the field's default, and skips a field that isn't
++/// required.
++#[tokio::test(flavor = "multi_thread")]
++async fn an_mcp_form_numbers_choices_and_takes_defaults() {
++    let properties = json!({
++        "a_pick": {"type": "string", "title": "a_pick", "enum": ["red", "green", "blue"]},
++        "b_colour": {"type": "string", "title": "b_colour", "enum": ["cyan", "magenta"], "default": "magenta"},
++        "c_confirm": {"type": "boolean", "title": "c_confirm", "default": true},
++        "d_note": {"type": "string", "title": "d_note"},
++    });
++    let params = form_request(
++        "Pick the colours",
++        properties,
++        &["a_pick", "b_colour", "c_confirm"],
++    );
++    let (server, home, mut tui) = ask_through_the_server(params).await;
++
++    // Each option on screen with its number.
++    let numbered = |screen: &str, options: &[(&str, char)]| {
++        options.iter().all(|(option, number)| {
++            screen
++                .lines()
++                .any(|line| line.contains(option) && line.contains(*number))
++        })
++    };
++    tui.wait_for_screen("a_pick");
++    tui.wait_for_screen_that(
++        |screen| numbered(screen, &[("red", '1'), ("green", '2'), ("blue", '3')]),
++        "number the choices",
++    );
++    answer_field(&mut tui, "a_pick", "3");
++    answer_field(&mut tui, "b_colour", "");
++    tui.wait_for_screen("c_confirm");
++    // Which of yes and no comes first is the implementation's to choose.
++    tui.wait_for_screen_that(
++        |screen| {
++            numbered(screen, &[("yes", '1'), ("no", '2')])
++                || numbered(screen, &[("no", '1'), ("yes", '2')])
++        },
++        "number yes and no",
++    );
++    answer_field(&mut tui, "c_confirm", "");
++    answer_field(&mut tui, "d_note", "");
++
++    let sent = wait_for_model_call(&server, 2).await;
++    assert!(sent.contains("'action':'accept'"), "{sent}");
++    assert!(
++        sent.contains("'a_pick':'blue'"),
++        "a number didn't pick: {sent}"
++    );
++    assert!(
++        sent.contains("'b_colour':'magenta'"),
++        "no default taken: {sent}"
++    );
++    assert!(
++        sent.contains("'c_confirm':true"),
++        "no default taken: {sent}"
++    );
++    let answer = std::fs::read_to_string(home.path().join("booking/answer.json")).unwrap();
++    assert!(
++        !answer.contains("d_note"),
++        "an optional field left empty was sent: {answer}"
++    );
++}
++
+ /// URL mode shows the page's address, and Enter accepts.
+ #[tokio::test(flavor = "multi_thread")]
+ async fn an_mcp_url_request_shows_the_page_and_enter_accepts() {

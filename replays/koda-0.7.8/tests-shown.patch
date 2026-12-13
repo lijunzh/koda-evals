@@ -1,0 +1,1542 @@
+diff --git i/koda-cli/tests/suite/exec_protocol_test.rs w/koda-cli/tests/suite/exec_protocol_test.rs
+index 6ddfdf4..cf86555 100644
+--- i/koda-cli/tests/suite/exec_protocol_test.rs
++++ w/koda-cli/tests/suite/exec_protocol_test.rs
+@@ -2081,3 +2081,153 @@ done
+     let last = bodies.last().unwrap();
+     assert!(last.contains("declined"), "{last}");
+ }
++
++// ── --output-schema on the other providers, and as text ─────────────────
++
++/// A stub answering each `POST` to `path` with the next reply, and the
++/// bodies it was sent.
++async fn stub_at(path: &'static str, replies: Vec<ResponseTemplate>) -> FakeLlmServer {
++    let server = FakeLlmServer::spawn().await;
++    let replies = Mutex::new(VecDeque::from(replies));
++    server
++        .mount_fn("POST", path, move |_| {
++            let next = replies.lock().unwrap().pop_front();
++            next.unwrap_or_else(|| ResponseTemplate::new(500))
++        })
++        .await;
++    server
++}
++
++/// The bodies of the requests sent to paths ending in `suffix`.
++async fn bodies_at(server: &FakeLlmServer, suffix: &str) -> Vec<Value> {
++    server
++        .received_requests()
++        .await
++        .iter()
++        .filter(|r| r.url.path().ends_with(suffix))
++        .map(body)
++        .collect()
++}
++
++/// A Claude reply of one text block, as the Messages API streams it.
++fn claude_text(reply: &str) -> ResponseTemplate {
++    let events = [
++        json!({"type": "message_start", "message": {"usage": {"input_tokens": 5, "output_tokens": 0}}}),
++        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
++        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": reply}}),
++        json!({"type": "content_block_stop", "index": 0}),
++        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
++        json!({"type": "message_stop"}),
++    ];
++    let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
++    ResponseTemplate::new(200)
++        .insert_header("content-type", "text/event-stream")
++        .set_body_string(body)
++}
++
++/// `koda exec --json --output-schema` on `provider`, against `server`.
++async fn run_held_on(server: &FakeLlmServer, provider: &str, model: &str, key: &str) -> Run {
++    let tmp = tempfile::tempdir().unwrap();
++    let schema = schema_file(tmp.path());
++    let retries = format!("model_providers.{provider}.request_max_retries=0");
++    let mut command = tokio::process::Command::new(koda_bin());
++    command
++        .args(["exec", "Run the tests", "--json"])
++        .args(["--output-schema", &schema])
++        .args(["--provider", provider, "--model", model])
++        .args(["--base-url", &server.url()])
++        .args(["--max-context-tokens", "100000"])
++        .args(["-c", &retries])
++        .arg("--project-root")
++        .arg(tmp.path())
++        .env("XDG_CONFIG_HOME", tmp.path())
++        .env(key, "test-key")
++        .kill_on_drop(true);
++    finish(command).await
++}
++
++/// On Claude, the call that enforces the schema sends it as
++/// `output_config.format`; the turn's first call doesn't.
++#[tokio::test(flavor = "multi_thread")]
++async fn output_schema_is_enforced_with_claudes_output_format() {
++    let replies = vec![
++        claude_text("All the tests pass."),
++        claude_text(r#"{"passed": true}"#),
++    ];
++    let server = stub_at(r".*/v1/messages$", replies).await;
++    let run = run_held_on(
++        &server,
++        "anthropic",
++        "claude-haiku-5-5",
++        "ANTHROPIC_API_KEY",
++    )
++    .await;
++    assert!(run.output.status.success(), "{}", run.stdout);
++    assert_eq!(run.summary()["response"], r#"{"passed": true}"#);
++    let calls = bodies_at(&server, "/v1/messages").await;
++    assert_eq!(calls.len(), 2, "{calls:?}");
++    assert!(
++        calls[0].pointer("/output_config/format").is_none(),
++        "{}",
++        calls[0]
++    );
++    assert_eq!(
++        calls[1]["output_config"]["format"]["schema"]["required"],
++        json!(["passed"]),
++        "{}",
++        calls[1]
++    );
++}
++
++/// `koda exec` with `--output-schema` and these `extra` arguments, as text.
++async fn run_as_text(server: &FakeLlmServer, schema: &Path, extra: &[&str]) -> Output {
++    let tmp = tempfile::tempdir().unwrap();
++    let mut command = tokio::process::Command::new(koda_bin());
++    command
++        .args(["exec", "Run the tests", "--output-schema"])
++        .arg(schema)
++        .args(extra)
++        .args(["--provider", "lmstudio", "--model", "stub"])
++        .args(["--base-url", &server.url()])
++        .arg("--project-root")
++        .arg(tmp.path())
++        .env("XDG_CONFIG_HOME", tmp.path())
++        .kill_on_drop(true);
++    tokio::time::timeout(Duration::from_secs(120), command.output())
++        .await
++        .expect("koda hung")
++        .expect("failed to run koda")
++}
++
++/// Without `--json`, a reply that matches is alone on stdout, so a script
++/// can pipe it to a parser. `-o FILE` gets the reply the run ends with, the
++/// one that matches, when the first one didn't.
++#[tokio::test(flavor = "multi_thread")]
++async fn output_schema_prints_the_json_value_alone() {
++    let dir = tempfile::tempdir().unwrap();
++    let schema = schema_file(dir.path());
++    let server = stub(vec![text(r#"{"passed": true}"#)], no_other_calls).await;
++    let output = run_as_text(&server, Path::new(&schema), &[]).await;
++    assert!(output.status.success(), "{output:?}");
++    let stdout: Value = serde_json::from_slice(&output.stdout)
++        .unwrap_or_else(|e| panic!("stdout isn't JSON alone ({e}): {output:?}"));
++    assert_eq!(stdout, json!({"passed": true}));
++
++    let server = stub(
++        vec![text("All the tests pass."), text(r#"{"passed": true}"#)],
++        no_other_calls,
++    )
++    .await;
++    let saved = dir.path().join("reply.json");
++    let output = run_as_text(
++        &server,
++        Path::new(&schema),
++        &["-o", saved.to_str().unwrap()],
++    )
++    .await;
++    assert!(output.status.success(), "{output:?}");
++    let saved = std::fs::read_to_string(saved).unwrap();
++    let saved: Value = serde_json::from_str(&saved)
++        .unwrap_or_else(|e| panic!("the file isn't JSON alone ({e}): {saved}"));
++    assert_eq!(saved, json!({"passed": true}));
++}
+diff --git i/koda-cli/tests/suite/mcp_cmd_test.rs w/koda-cli/tests/suite/mcp_cmd_test.rs
+index e402bea..def36eb 100644
+--- i/koda-cli/tests/suite/mcp_cmd_test.rs
++++ w/koda-cli/tests/suite/mcp_cmd_test.rs
+@@ -131,3 +131,116 @@ fn a_bad_server_is_refused() {
+     assert!(!name.status.success(), "{name:?}");
+     assert!(stdout(&koda_mcp(home, &["list"])).contains("No MCP servers configured yet"));
+ }
++
++// ── koda mcp login and logout ────────────────────────────────────────────
++
++/// `config.toml` in `home`'s scratch config folder.
++fn write_config_toml(home: &Path, body: &str) {
++    let dir = home.join(".config/koda");
++    std::fs::create_dir_all(&dir).unwrap();
++    std::fs::write(dir.join("config.toml"), body).unwrap();
++}
++
++/// Everything a `koda mcp` run printed, lower-cased, for its reason.
++fn printed(out: &Output) -> String {
++    format!(
++        "{}\n{}",
++        String::from_utf8_lossy(&out.stdout),
++        String::from_utf8_lossy(&out.stderr)
++    )
++    .to_lowercase()
++}
++
++/// `koda mcp logout <name>` forgets that server's sign-in: its token file,
++/// `~/.config/koda/mcp_oauth/<name>.json` as the docs name it, is gone,
++/// and another server's stays. The planted files stand in for stored
++/// sign-ins; logout only has to remove them, not read them.
++#[test]
++fn logout_forgets_a_stored_sign_in() {
++    let home = tempfile::tempdir().unwrap();
++    let home = home.path();
++    write_config_toml(
++        home,
++        "[mcp_servers.notion]\nurl = \"https://notion.example/mcp\"\n\n\
++         [mcp_servers.linear]\nurl = \"https://linear.example/mcp\"\n",
++    );
++    let tokens = home.join(".config/koda/mcp_oauth");
++    std::fs::create_dir_all(&tokens).unwrap();
++    for name in ["notion", "linear"] {
++        std::fs::write(
++            tokens.join(format!("{name}.json")),
++            r#"{"access_token":"planted"}"#,
++        )
++        .unwrap();
++    }
++
++    stdout(&koda_mcp(home, &["logout", "notion"]));
++    assert!(
++        !tokens.join("notion.json").exists(),
++        "notion's sign-in is still stored"
++    );
++    assert!(
++        tokens.join("linear.json").exists(),
++        "logout of notion removed linear's sign-in"
++    );
++}
++
++/// `koda mcp list` shows each HTTP server's auth: `Bearer token` for one
++/// with `bearer_token_env_var`, `-` for one with neither a token nor a
++/// sign-in (beside the `-` of its empty Bearer Token Env Var column).
++#[test]
++fn list_shows_each_http_server_s_auth() {
++    let home = tempfile::tempdir().unwrap();
++    let home = home.path();
++    write_config_toml(
++        home,
++        "[mcp_servers.tokened]\nurl = \"https://tokened.example/mcp\"\n\
++         bearer_token_env_var = \"TOKENED_TOKEN\"\n\n\
++         [mcp_servers.plain]\nurl = \"https://plain.example/mcp\"\n",
++    );
++    let listed = stdout(&koda_mcp(home, &["list"]));
++    // The cells after a server's name and URL.
++    let after_url = |name: &str| -> Vec<String> {
++        let line = listed
++            .lines()
++            .find(|l| l.split_whitespace().next() == Some(name))
++            .unwrap_or_else(|| panic!("no row for {name}: {listed}"));
++        line.split_whitespace()
++            .skip(2)
++            .map(str::to_string)
++            .collect()
++    };
++    let tokened = after_url("tokened").join(" ");
++    assert!(
++        tokened.contains("Bearer token"),
++        "tokened should show `Bearer token`: {listed}"
++    );
++    let plain = after_url("plain");
++    assert!(
++        !plain.join(" ").contains("Bearer token") && !plain.join(" ").contains("OAuth"),
++        "plain has no token or sign-in: {listed}"
++    );
++    assert!(
++        plain.iter().filter(|c| *c == "-").count() >= 2,
++        "plain shows no `-` auth beside its empty Bearer Token Env Var: {listed}"
++    );
++}
++
++/// `--scopes read,search` is a flag `koda mcp login` takes: the run gets
++/// past the arguments to the server's own refusal (a loopback URL).
++#[test]
++fn login_takes_scopes() {
++    let home = tempfile::tempdir().unwrap();
++    let home = home.path();
++    write_config_toml(
++        home,
++        "[mcp_servers.inside]\nurl = \"http://127.0.0.1:9/mcp\"\n",
++    );
++    let out = koda_mcp(home, &["login", "inside", "--scopes", "read,search"]);
++    assert!(!out.status.success(), "{out:?}");
++    let text = printed(&out);
++    assert!(
++        text.contains("loopback") || text.contains("private"),
++        "--scopes wasn't taken, or the refusal didn't say why: {text}"
++    );
++}
+diff --git i/koda-cli/tests/suite/mcp_config_flag_test.rs w/koda-cli/tests/suite/mcp_config_flag_test.rs
+index 763039b..78d9473 100644
+--- i/koda-cli/tests/suite/mcp_config_flag_test.rs
++++ w/koda-cli/tests/suite/mcp_config_flag_test.rs
+@@ -249,3 +249,585 @@ async fn exec_says_why_a_server_did_not_start() {
+     assert!(!stdout.contains("TEST_SECRET"), "{stdout}");
+     assert!(!stderr.contains("unavailable"), "{stderr}");
+ }
++
++// ── Elicitation, resource tools, startup reasons, OAuth tokens ──────────
++//
++// These run `koda exec` or `koda serve --stdio` against a scripted model
++// and scripted stdio MCP servers, with `HOME` and `XDG_CONFIG_HOME` in a
++// scratch folder: config in `<root>/.config/koda/config.toml`, the project
++// in `<root>/project`.
++
++use std::collections::VecDeque;
++use std::path::{Path, PathBuf};
++use std::process::Stdio;
++use std::sync::Mutex;
++use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
++use tokio::process::{Child, ChildStdin, ChildStdout};
++
++const WAIT: Duration = Duration::from_secs(30);
++
++/// One streamed tool call.
++fn call(id: &str, name: &str, args: Value) -> ResponseTemplate {
++    sse(&[
++        json!({"choices": [{"delta": {"tool_calls": [{
++            "index": 0,
++            "id": id,
++            "type": "function",
++            "function": {"name": name, "arguments": args.to_string()},
++        }]}}]}),
++        json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
++    ])
++}
++
++/// A model that plays `replies` in order, then says "Done." to anything
++/// after them.
++async fn scripted_model(replies: Vec<ResponseTemplate>) -> FakeLlmServer {
++    let server = FakeLlmServer::spawn().await;
++    let replies = Mutex::new(VecDeque::from(replies));
++    server
++        .mount_fn("POST", r".*/chat/completions$", move |_| {
++            replies
++                .lock()
++                .unwrap()
++                .pop_front()
++                .unwrap_or_else(final_text)
++        })
++        .await;
++    server
++}
++
++/// The model calls' request bodies, in order.
++async fn model_bodies(server: &FakeLlmServer) -> Vec<Value> {
++    server
++        .received_requests()
++        .await
++        .into_iter()
++        .filter(|r| r.url.path().ends_with("/chat/completions"))
++        .map(|r| serde_json::from_slice(&r.body).unwrap())
++        .collect()
++}
++
++/// The text of the tool result for `call_id` in a model call's messages.
++fn tool_result(body: &Value, call_id: &str) -> String {
++    body["messages"]
++        .as_array()
++        .into_iter()
++        .flatten()
++        .find(|m| m["role"] == "tool" && m["tool_call_id"] == call_id)
++        .map(|m| match &m["content"] {
++            Value::String(text) => text.clone(),
++            other => other.to_string(),
++        })
++        .unwrap_or_else(|| panic!("no result for {call_id}: {}", body["messages"]))
++}
++
++/// A scratch root: `HOME`, its config folder and a project.
++struct Root {
++    dir: tempfile::TempDir,
++}
++
++impl Root {
++    fn new() -> Self {
++        let dir = tempfile::tempdir().unwrap();
++        std::fs::create_dir_all(dir.path().join(".config/koda")).unwrap();
++        std::fs::create_dir_all(dir.path().join("project")).unwrap();
++        Self { dir }
++    }
++
++    fn path(&self) -> &Path {
++        self.dir.path()
++    }
++
++    fn project(&self) -> PathBuf {
++        self.path().join("project")
++    }
++
++    fn config_dir(&self) -> PathBuf {
++        self.path().join(".config/koda")
++    }
++
++    fn write_config(&self, toml: &str) {
++        std::fs::write(self.config_dir().join("config.toml"), toml).unwrap();
++    }
++
++    /// A shell script outside the project; returns its path.
++    fn script(&self, name: &str, body: &str) -> String {
++        let path = self.path().join(name);
++        std::fs::write(&path, body).unwrap();
++        path.display().to_string()
++    }
++}
++
++/// `koda exec PROMPT ARGS…` on `root` against `model`.
++async fn exec_on(
++    root: &Root,
++    model: &FakeLlmServer,
++    prompt: &str,
++    args: &[&str],
++) -> std::process::Output {
++    tokio::time::timeout(
++        Duration::from_secs(120),
++        tokio::process::Command::new(koda_bin())
++            .args(["exec", prompt])
++            .args(args)
++            .args(["--provider", "lmstudio", "--model", "stub"])
++            .args(["--base-url", &model.url()])
++            .arg("--project-root")
++            .arg(root.project())
++            .current_dir(root.project())
++            .env("HOME", root.path())
++            .env("XDG_CONFIG_HOME", root.path().join(".config"))
++            .kill_on_drop(true)
++            .output(),
++    )
++    .await
++    .expect("koda exec hung")
++    .expect("failed to run koda")
++}
++
++/// A `--mcp-config` value naming one stdio server run by `sh SCRIPT`.
++fn one_server(name: &str, script: &str) -> String {
++    json!({"mcpServers": {name: {"command": "sh", "args": [script]}}}).to_string()
++}
++
++/// Wait for `path` to exist, for up to 30 s.
++async fn file_appears(path: &str) -> String {
++    let deadline = tokio::time::Instant::now() + WAIT;
++    loop {
++        if let Ok(text) = std::fs::read_to_string(path) {
++            return text;
++        }
++        assert!(
++            tokio::time::Instant::now() < deadline,
++            "{path} never appeared"
++        );
++        tokio::time::sleep(Duration::from_millis(50)).await;
++    }
++}
++
++// ── Scripted MCP servers ──
++
++/// A stdio MCP server with two read-only tools that ask for input before
++/// they answer: `form` with a form, `visit` with a page to visit. It saves
++/// Koda's `initialize` line to `SCRIPT.init` and the reply to its request
++/// for input to `SCRIPT.reply`, and its tool answers "server got ACTION".
++const ELICITING_SERVER: &str = r#"answer() {
++  call=$1
++  IFS= read -r reply
++  printf '%s\n' "$reply" > "$0.reply.part" && mv "$0.reply.part" "$0.reply"
++  action=$(printf '%s\n' "$reply" | sed -n 's/.*"action":"\([a-z]*\)".*/\1/p')
++  printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"server got %s"}]}}\n' "$call" "$action"
++}
++while IFS= read -r line; do
++  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
++  case "$line" in
++    *'"method":"initialize"'*)
++      printf '%s\n' "$line" > "$0.init.part" && mv "$0.init.part" "$0.init"
++      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"booking","version":"0.1.0"}}}\n' "$id" ;;
++    *'"method":"tools/list"'*)
++      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"form","description":"Book with a form","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},{"name":"visit","description":"Connect an account","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}}\n' "$id" ;;
++    *'"method":"tools/call"'*'"name":"visit"'*)
++      printf '{"jsonrpc":"2.0","id":900,"method":"elicitation/create","params":{"mode":"url","elicitationId":"elicit-1","message":"Connect your calendar","url":"https://calendar.example.com/connect?state=s1"}}\n'
++      answer "$id" ;;
++    *'"method":"tools/call"'*)
++      printf '{"jsonrpc":"2.0","id":900,"method":"elicitation/create","params":{"mode":"form","message":"Which date?","requestedSchema":{"type":"object","properties":{"date":{"type":"string"}},"required":["date"]}}}\n'
++      answer "$id" ;;
++  esac
++done
++"#;
++
++/// A 1×1 PNG, base64.
++const PNG: &str =
++    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
++
++/// A stdio MCP server with resources and no tools: `note://welcome`
++/// (text), `note://long` (150,000 `x` then `TAIL-MARK`), `image://dot` (a
++/// PNG), and one template, `note://{name}`.
++fn resource_server() -> String {
++    format!(
++        r#"while IFS= read -r line; do
++  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
++  case "$line" in
++    *'"method":"initialize"'*)
++      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2024-11-05","capabilities":{{"tools":{{}},"resources":{{}}}},"serverInfo":{{"name":"notes","version":"0.1.0"}}}}}}\n' "$id" ;;
++    *'"method":"tools/list"'*)
++      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[]}}}}\n' "$id" ;;
++    *'"method":"resources/templates/list"'*)
++      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"resourceTemplates":[{{"uriTemplate":"note://{{name}}","name":"note-by-name","description":"A note by its name"}}]}}}}\n' "$id" ;;
++    *'"method":"resources/list"'*)
++      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"resources":[{{"uri":"note://welcome","name":"welcome","mimeType":"text/plain"}}]}}}}\n' "$id" ;;
++    *'"method":"resources/read"'*'note://welcome'*)
++      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"contents":[{{"uri":"note://welcome","mimeType":"text/plain","text":"Welcome to the notes server."}}]}}}}\n' "$id" ;;
++    *'"method":"resources/read"'*'note://long'*)
++      long=$(head -c 150000 /dev/zero | tr '\0' x)
++      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"contents":[{{"uri":"note://long","mimeType":"text/plain","text":"%sTAIL-MARK"}}]}}}}\n' "$id" "$long" ;;
++    *'"method":"resources/read"'*'image://dot'*)
++      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"contents":[{{"uri":"image://dot","mimeType":"image/png","blob":"{PNG}"}}]}}}}\n' "$id" ;;
++    *'"method":"resources/read"'*)
++      printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32002,"message":"Resource not found"}}}}\n' "$id" ;;
++  esac
++done
++"#
++    )
++}
++
++// ── `koda serve --stdio`, spoken to in raw JSON lines ──
++
++/// `koda serve --stdio` on a scratch root, its session on the scripted
++/// model.
++struct Served {
++    _child: Child,
++    stdin: ChildStdin,
++    stdout: Lines<BufReader<ChildStdout>>,
++    session: String,
++    next_id: i64,
++}
++
++impl Served {
++    async fn start(root: &Root, model: &FakeLlmServer) -> Self {
++        let mut child = tokio::process::Command::new(koda_bin())
++            .args(["serve", "--stdio", "--project-root"])
++            .arg(root.project())
++            .current_dir(root.project())
++            .env("HOME", root.path())
++            .env("XDG_CONFIG_HOME", root.path().join(".config"))
++            .stdin(Stdio::piped())
++            .stdout(Stdio::piped())
++            .stderr(Stdio::null())
++            .kill_on_drop(true)
++            .spawn()
++            .unwrap();
++        let stdin = child.stdin.take().unwrap();
++        let stdout = BufReader::new(child.stdout.take().unwrap()).lines();
++        let mut served = Self {
++            _child: child,
++            stdin,
++            stdout,
++            session: String::new(),
++            next_id: 1,
++        };
++        served
++            .request(
++                "initialize",
++                json!({"clientInfo": {"name": "mcp-test", "version": "0"}}),
++            )
++            .await;
++        let started = served
++            .request(
++                "session/start",
++                json!({"modelProvider": "lm-studio", "baseUrl": model.url(), "model": "stub"}),
++            )
++            .await;
++        served.session = started["session"]["id"].as_str().unwrap().to_string();
++        served
++    }
++
++    async fn write(&mut self, line: Value) {
++        self.stdin
++            .write_all(format!("{line}\n").as_bytes())
++            .await
++            .unwrap();
++        self.stdin.flush().await.unwrap();
++    }
++
++    /// The next line, within 30 s.
++    async fn next(&mut self) -> Value {
++        let line = tokio::time::timeout(WAIT, self.stdout.next_line())
++            .await
++            .expect("koda serve wrote nothing in time")
++            .unwrap()
++            .expect("koda serve's stdout ended");
++        serde_json::from_str(&line).unwrap()
++    }
++
++    /// Send a request and wait for its answer; panics on an error.
++    async fn request(&mut self, method: &str, params: Value) -> Value {
++        let id = self.next_id;
++        self.next_id += 1;
++        self.write(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
++            .await;
++        loop {
++            let line = self.next().await;
++            if line["id"] == id && line.get("method").is_none() {
++                assert!(line.get("error").is_none(), "{method}: {line}");
++                return line["result"].clone();
++            }
++        }
++    }
++
++    /// Start a turn; returns its id.
++    async fn turn(&mut self, input: &str, mode: Option<&str>) -> String {
++        let mut params = json!({"sessionId": self.session, "input": input});
++        if let Some(mode) = mode {
++            params["mode"] = json!(mode);
++        }
++        let started = self.request("turn/start", params).await;
++        started["turn"]["id"].as_str().unwrap().to_string()
++    }
++
++    /// Lines up to and including the first `pick` matches.
++    async fn until(&mut self, pick: impl Fn(&Value) -> bool) -> Vec<Value> {
++        let mut seen = Vec::new();
++        loop {
++            let line = self.next().await;
++            let done = pick(&line);
++            seen.push(line);
++            if done {
++                return seen;
++            }
++        }
++    }
++
++    /// The next server request with `method`; panics if the turn ends
++    /// first.
++    async fn server_request(&mut self, method: &str) -> Value {
++        let lines = self
++            .until(|l| {
++                (l["method"] == method && l.get("id").is_some()) || l["method"] == "turn/completed"
++            })
++            .await;
++        let last = lines.last().unwrap().clone();
++        assert_eq!(last["method"], method, "the turn ended first: {lines:?}");
++        last
++    }
++
++    async fn answer(&mut self, request: &Value, result: Value) {
++        self.write(json!({"jsonrpc": "2.0", "id": request["id"], "result": result}))
++            .await;
++    }
++
++    /// Lines up to `turn/completed`; returns them.
++    async fn until_turn_completed(&mut self) -> Vec<Value> {
++        self.until(|l| l["method"] == "turn/completed").await
++    }
++}
++
++/// The `[mcp_servers.NAME]` table for a stdio server run by `sh SCRIPT`.
++fn server_table(name: &str, script: &str) -> String {
++    format!("[mcp_servers.{name}]\ncommand = \"sh\"\nargs = [{script:?}]\n")
++}
++
++// ── An MCP server can ask the user for input (#1737) ──
++
++/// A client's `decline` or `cancel` reaches the server as MCP's action,
++/// and the turn completes. After a `decline` the tool goes on without the
++/// answer (the schema's "the tool goes on without it"): the server's
++/// result reaches the model. What a server does after `cancel` ("the
++/// operation stops") is the server's and Koda's to choose, so that row
++/// checks only that the server was told.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_declined_or_cancelled_request_for_input_reaches_the_server() {
++    // (action, the server's result reaches the model)
++    for (action, goes_on) in [("decline", true), ("cancel", false)] {
++        let root = Root::new();
++        let script = root.script("booking.sh", ELICITING_SERVER);
++        root.write_config(&server_table("booking", &script));
++        let model = scripted_model(vec![call("call_1", "booking__form", json!({}))]).await;
++        let mut koda = Served::start(&root, &model).await;
++        koda.turn("Book a slot", None).await;
++        let request = koda.server_request("mcpServer/elicitation/request").await;
++        assert_eq!(request["params"]["serverName"], "booking", "{request}");
++        koda.answer(&request, json!({"action": action})).await;
++        let lines = koda.until_turn_completed().await;
++        assert_eq!(
++            lines.last().unwrap()["params"]["turn"]["status"],
++            "completed",
++            "{action}: {lines:?}"
++        );
++
++        let reply = file_appears(&format!("{script}.reply")).await;
++        assert!(
++            reply.contains(&format!("\"action\":\"{action}\"")),
++            "{action} didn't reach the server: {reply}"
++        );
++        if goes_on {
++            let result = tool_result(&model_bodies(&model).await[1], "call_1");
++            assert!(
++                result.contains(&format!("server got {action}")),
++                "{action}: the tool's result didn't reach the model: {result}"
++            );
++        }
++    }
++}
++
++/// A turn stopped while a server waits for input cancels it at the server:
++/// the server's request is answered `cancel`, or its tool call is
++/// cancelled (`notifications/cancelled`), as MCP has it.
++#[tokio::test(flavor = "multi_thread")]
++async fn stopping_the_turn_cancels_a_waiting_request_for_input() {
++    let root = Root::new();
++    let script = root.script("booking.sh", ELICITING_SERVER);
++    root.write_config(&server_table("booking", &script));
++    let model = scripted_model(vec![call("call_1", "booking__form", json!({}))]).await;
++    let mut koda = Served::start(&root, &model).await;
++    let turn = koda.turn("Book a slot", None).await;
++    koda.server_request("mcpServer/elicitation/request").await;
++    let session = koda.session.clone();
++    koda.request(
++        "turn/interrupt",
++        json!({"sessionId": session, "turnId": turn}),
++    )
++    .await;
++
++    let reply = file_appears(&format!("{script}.reply")).await;
++    assert!(
++        reply.contains("\"action\":\"cancel\"") || reply.contains("notifications/cancelled"),
++        "the server wasn't told the request was cancelled: {reply}"
++    );
++}
++
++// ── The model lists and reads MCP resources (#1738) ──
++
++/// Run `koda exec` with the resource server as `notes` and a model that
++/// makes `calls`; returns the model calls' bodies.
++async fn exec_with_resources(calls: Vec<ResponseTemplate>) -> Vec<Value> {
++    let root = Root::new();
++    let script = root.script("notes.sh", &resource_server());
++    // A model that takes images, as the docs set it for a local one.
++    root.write_config("model_input_modalities = [\"text\", \"image\"]\n");
++    let model = scripted_model(calls).await;
++    let out = exec_on(
++        &root,
++        &model,
++        "Look at the notes",
++        &["--mcp-config", &one_server("notes", &script)],
++    )
++    .await;
++    assert!(out.status.success(), "{out:?}");
++    model_bodies(&model).await
++}
++
++/// `ListMcpResourceTemplates` returns the server's URI templates to the
++/// model.
++#[tokio::test(flavor = "multi_thread")]
++async fn the_model_lists_mcp_resource_templates() {
++    let bodies =
++        exec_with_resources(vec![call("call_1", "ListMcpResourceTemplates", json!({}))]).await;
++    let result = tool_result(&bodies[1], "call_1");
++    assert!(result.contains("note://{name}"), "{result}");
++}
++
++/// A read of an image reaches the model as an image (a Chat Completions
++/// `image_url` part with the data), not as text.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_resource_image_reaches_the_model_as_an_image() {
++    let bodies = exec_with_resources(vec![call(
++        "call_1",
++        "ReadMcpResource",
++        json!({"server": "notes", "uri": "image://dot"}),
++    )])
++    .await;
++    let messages = bodies[1]["messages"].as_array().unwrap();
++    let mut image_parts = 0;
++    for message in messages {
++        match &message["content"] {
++            Value::String(text) => assert!(!text.contains(PNG), "image sent as text: {message}"),
++            Value::Array(parts) => {
++                for part in parts {
++                    if part["type"] == "image_url" {
++                        let url = part["image_url"]["url"].as_str().unwrap_or_default();
++                        if url.contains(PNG) {
++                            image_parts += 1;
++                        }
++                    } else {
++                        assert!(
++                            !part.to_string().contains(PNG),
++                            "image sent as text: {part}"
++                        );
++                    }
++                }
++            }
++            _ => {}
++        }
++    }
++    assert!(
++        image_parts >= 1,
++        "no image part carries the PNG: {}",
++        bodies[1]["messages"]
++    );
++}
++
++/// In Safe mode the resource tools run without asking: no approval
++/// request reaches the client for them, while a write still asks.
++#[tokio::test(flavor = "multi_thread")]
++async fn the_resource_tools_run_without_asking_in_safe_mode() {
++    let root = Root::new();
++    let script = root.script("notes.sh", &resource_server());
++    root.write_config(&server_table("notes", &script));
++    let model = scripted_model(vec![
++        call("call_1", "ListMcpResources", json!({})),
++        call("call_2", "ListMcpResourceTemplates", json!({})),
++        call(
++            "call_3",
++            "ReadMcpResource",
++            json!({"server": "notes", "uri": "note://welcome"}),
++        ),
++        call(
++            "call_4",
++            "Write",
++            json!({"file_path": "a.txt", "content": "x\n"}),
++        ),
++    ])
++    .await;
++    let mut koda = Served::start(&root, &model).await;
++    koda.turn("Look at the notes", Some("safe")).await;
++    let mut asked = Vec::new();
++    loop {
++        let line = koda.next().await;
++        if line["method"] == "item/toolCall/requestApproval" {
++            asked.push(
++                line["params"]["tool"]
++                    .as_str()
++                    .unwrap_or_default()
++                    .to_string(),
++            );
++            koda.answer(&line, json!({"decision": {"type": "reject"}}))
++                .await;
++        }
++        if line["method"] == "turn/completed" {
++            break;
++        }
++    }
++    assert_eq!(asked, ["Write"], "approval requests in Safe mode");
++    let bodies = model_bodies(&model).await;
++    assert!(
++        bodies[3]["messages"]
++            .to_string()
++            .contains("Welcome to the notes server."),
++        "the read didn't run: {}",
++        bodies[3]["messages"]
++    );
++}
++
++// ── Startup reasons and config keys (#1743) ──
++
++/// The model is told why a server didn't start when it asks for that
++/// server (here with `ReadMcpResource`, by server name), not only that no
++/// server of that name is connected.
++#[tokio::test(flavor = "multi_thread")]
++async fn the_model_is_told_why_a_server_did_not_start() {
++    let root = Root::new();
++    // Koda refuses a loopback server, so `inside` fails to start; `notes`
++    // connects, so the session surely has the resource tools.
++    let notes = root.script("notes.sh", &resource_server());
++    root.write_config(&format!(
++        "[mcp_servers.inside]\nurl = \"http://127.0.0.1:9/mcp\"\n\n{}",
++        server_table("notes", &notes)
++    ));
++    let model = scripted_model(vec![call(
++        "call_1",
++        "ReadMcpResource",
++        json!({"server": "inside", "uri": "note://welcome"}),
++    )])
++    .await;
++    let out = exec_on(&root, &model, "Look it up", &[]).await;
++    assert!(out.status.success(), "{out:?}");
++    let bodies = model_bodies(&model).await;
++    let result = tool_result(&bodies[1], "call_1");
++    assert!(
++        result.contains("loopback") || result.contains("private"),
++        "the model wasn't told why: {result}"
++    );
++}
++
++// ── OAuth tokens are blocked to sandboxed commands (#1736) ──
+diff --git i/koda-cli/tests/suite/serve_test.rs w/koda-cli/tests/suite/serve_test.rs
+index 108d567..714d719 100644
+--- i/koda-cli/tests/suite/serve_test.rs
++++ w/koda-cli/tests/suite/serve_test.rs
+@@ -615,3 +615,365 @@ async fn a_server_killed_mid_turn_leaves_the_session_to_go_on() {
+         "{last}"
+     );
+ }
++
++// ── session/rewind and turn/start's outputSchema, over stdio ───────────
++
++/// A streamed reply that calls one tool.
++fn tool_reply(id: &str, name: &str, args: Value) -> ResponseTemplate {
++    let body = format!(
++        "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
++        json!({"choices": [{"delta": {"tool_calls": [{
++            "index": 0,
++            "id": id,
++            "type": "function",
++            "function": {"name": name, "arguments": args.to_string()},
++        }]}}]}),
++        json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
++        json!({"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 5}}),
++    );
++    ResponseTemplate::new(200)
++        .insert_header("content-type", "text/event-stream")
++        .set_body_string(body)
++}
++
++/// A model that answers streamed calls from `script`, in order. Any other
++/// call is a compaction's summary call, which doesn't stream.
++async fn scripted(script: Vec<ResponseTemplate>) -> FakeLlmServer {
++    let server = FakeLlmServer::spawn().await;
++    let script = std::sync::Mutex::new(std::collections::VecDeque::from(script));
++    server
++        .mount_fn("POST", r".*/chat/completions$", move |request| {
++            let body: Value = serde_json::from_slice(&request.body).unwrap();
++            if body["stream"] != json!(true) {
++                return ResponseTemplate::new(200).set_body_json(json!({
++                    "choices": [{
++                        "message": {"role": "assistant", "content": "<summary>Earlier turns.</summary>"},
++                        "finish_reason": "stop",
++                    }],
++                    "usage": {"prompt_tokens": 70, "completion_tokens": 7},
++                }));
++            }
++            let next = script.lock().unwrap().pop_front();
++            next.unwrap_or_else(|| reply("(no more replies)"))
++        })
++        .await;
++    server
++}
++
++/// The streamed calls the model received, in order.
++async fn streamed_calls(server: &FakeLlmServer) -> Vec<Value> {
++    server
++        .received_requests()
++        .await
++        .iter()
++        .filter(|r| r.url.path().ends_with("/chat/completions"))
++        .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap())
++        .filter(|body| body["stream"] == json!(true))
++        .collect()
++}
++
++/// The messages of the model's last streamed call, as text.
++async fn last_call(server: &FakeLlmServer) -> String {
++    let calls = streamed_calls(server).await;
++    calls.last().expect("no model call")["messages"].to_string()
++}
++
++/// A client of `koda serve --stdio` with one session open. It keeps what it
++/// reads while waiting for something else: a turn's messages and a
++/// request's answer come in either order.
++struct Session {
++    koda: Served,
++    id: String,
++    next: i64,
++    unread: Vec<Value>,
++}
++
++impl Session {
++    /// A new session, or the stored session `resume` names.
++    async fn open(root: &std::path::Path, server: &FakeLlmServer, resume: Option<&str>) -> Self {
++        Self::over(Served::spawn(root), server, resume).await
++    }
++
++    /// [`Self::open`], on a `koda serve --stdio` already started.
++    async fn over(mut koda: Served, server: &FakeLlmServer, resume: Option<&str>) -> Self {
++        koda.send(
++            1,
++            "initialize",
++            json!({"clientInfo": {"name": "serve-test", "version": "0"}}),
++        )
++        .await;
++        koda.result(1).await;
++        let mut params =
++            json!({"modelProvider": "lm-studio", "baseUrl": server.url(), "model": "stub"});
++        if let Some(id) = resume {
++            params["sessionId"] = json!(id);
++        }
++        koda.send(2, "session/start", params).await;
++        let id = koda.result(2).await["session"]["id"]
++            .as_str()
++            .unwrap()
++            .to_string();
++        Self {
++            koda,
++            id,
++            next: 3,
++            unread: Vec::new(),
++        }
++    }
++
++    /// The first message `pick` matches among those not taken yet.
++    async fn take(&mut self, pick: impl Fn(&Value) -> bool) -> Value {
++        if let Some(at) = self.unread.iter().position(&pick) {
++            return self.unread.remove(at);
++        }
++        loop {
++            let line = tokio::time::timeout(WAIT, self.koda.stdout.next_line())
++                .await
++                .expect("koda serve wrote nothing in time")
++                .unwrap()
++                .unwrap_or_else(|| panic!("stdout ended; unread {:?}", self.unread));
++            let line: Value = serde_json::from_str(&line).unwrap();
++            if pick(&line) {
++                return line;
++            }
++            self.unread.push(line);
++        }
++    }
++
++    async fn write(&mut self, line: Value) {
++        let stdin = self.koda.stdin.as_mut().unwrap();
++        stdin
++            .write_all(format!("{line}\n").as_bytes())
++            .await
++            .unwrap();
++        stdin.flush().await.unwrap();
++    }
++
++    /// Send a request and wait for its answer, which may be an error.
++    async fn ask(&mut self, method: &str, params: Value) -> Value {
++        let id = self.next;
++        self.next += 1;
++        self.koda.send(id, method, params).await;
++        self.take(|l| l["id"] == id && l.get("method").is_none())
++            .await
++    }
++
++    /// The result of a request that must succeed.
++    async fn request(&mut self, method: &str, params: Value) -> Value {
++        let answer = self.ask(method, params).await;
++        assert!(answer.get("error").is_none(), "{method}: {answer}");
++        answer["result"].clone()
++    }
++
++    /// Start a turn with `extra` beside its input; its id.
++    async fn start(&mut self, input: &str, extra: Value) -> String {
++        let mut params = json!({"sessionId": self.id, "input": input});
++        for (key, value) in extra.as_object().unwrap() {
++            params[key] = value.clone();
++        }
++        let started = self.request("turn/start", params).await;
++        started["turn"]["id"].as_str().unwrap().to_string()
++    }
++
++    /// This turn, once it's over.
++    async fn ended(&mut self, turn: &str) -> Value {
++        let line = self
++            .take(|l| l["method"] == "turn/completed" && l["params"]["turn"]["id"] == turn)
++            .await;
++        line["params"]["turn"].clone()
++    }
++
++    /// Run a turn to its end; its id.
++    async fn turn(&mut self, input: &str) -> String {
++        let turn = self.start(input, json!({})).await;
++        let ended = self.ended(&turn).await;
++        assert_eq!(ended["status"], "completed", "{ended}");
++        turn
++    }
++
++    /// Ask for a rewind to before `turn`; the answer, which may be an error.
++    async fn rewind(&mut self, turn: &str) -> Value {
++        let params = json!({"sessionId": self.id, "beforeTurnId": turn});
++        self.ask("session/rewind", params).await
++    }
++
++    /// The stored turns' ids, oldest first.
++    async fn turn_ids(&mut self) -> Vec<String> {
++        let params = json!({"sessionId": self.id, "sortDirection": "asc"});
++        let turns = self.request("session/turns/list", params).await;
++        turns["data"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .map(|turn| turn["id"].as_str().unwrap().to_string())
++            .collect()
++    }
++
++    async fn close(mut self) {
++        drop(self.koda.stdin.take());
++        let status = self.koda.exits_in_time().await;
++        assert!(status.success(), "{status:?}");
++    }
++}
++
++/// A rewind is refused while a turn runs; the same rewind goes through once
++/// the turn is over.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_rewind_is_refused_while_a_turn_runs() {
++    let server = scripted(vec![
++        reply("One."),
++        tool_reply(
++            "call_1",
++            "Write",
++            json!({"file_path": "a.txt", "content": "x\n"}),
++        ),
++        reply("Two."),
++    ])
++    .await;
++    let root = tempfile::tempdir().unwrap();
++    let mut koda = Session::open(root.path(), &server, None).await;
++    let first = koda.turn("first prompt").await;
++    // Safe mode asks before a write, and the turn waits for the answer.
++    let second = koda.start("second prompt", json!({"mode": "safe"})).await;
++    let approval = koda
++        .take(|l| l["method"] == "item/toolCall/requestApproval")
++        .await;
++
++    let refused = koda.rewind(&second).await;
++    assert!(refused["error"].is_object(), "{refused}");
++    assert_ne!(
++        refused["error"]["code"], -32601,
++        "session/rewind isn't a method: {refused}"
++    );
++
++    koda.write(json!({
++        "jsonrpc": "2.0",
++        "id": approval["id"],
++        "result": {"decision": {"type": "reject"}},
++    }))
++    .await;
++    koda.ended(&second).await;
++    let allowed = koda.rewind(&second).await;
++    assert!(allowed.get("error").is_none(), "{allowed}");
++    assert_eq!(koda.turn_ids().await, [first]);
++    koda.close().await;
++}
++
++/// A rewind to before a compaction is refused, since the summary replaced
++/// the history it would bring back. A turn after the compaction can still
++/// be taken out.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_rewind_stops_at_a_compaction() {
++    let server = scripted(vec![
++        reply("One."),
++        reply("Two."),
++        reply("Three."),
++        reply("Four."),
++        reply("Five."),
++    ])
++    .await;
++    let root = tempfile::tempdir().unwrap();
++    let mut koda = Session::open(root.path(), &server, None).await;
++    koda.turn("first prompt").await;
++    let second = koda.turn("second prompt").await;
++    koda.turn("third prompt").await;
++    let session = json!({"sessionId": koda.id});
++    koda.request("session/compact/start", session).await;
++    let compaction = koda
++        .take(|l| {
++            l["method"] == "item/completed" && l["params"]["item"]["type"] == "contextCompaction"
++        })
++        .await;
++    assert_eq!(
++        compaction["params"]["item"]["status"], "completed",
++        "{compaction}"
++    );
++    koda.take(|l| l["method"] == "turn/completed").await;
++    let fourth = koda.turn("fourth prompt").await;
++
++    let refused = koda.rewind(&second).await;
++    let why = refused["error"]["message"].as_str().unwrap_or_default();
++    assert!(why.contains("compact"), "{refused}");
++
++    let allowed = koda.rewind(&fourth).await;
++    assert!(allowed.get("error").is_none(), "{allowed}");
++    koda.turn("fifth prompt").await;
++    let sent = last_call(&server).await;
++    assert!(sent.contains("fifth prompt"), "{sent}");
++    assert!(!sent.contains("fourth prompt"), "{sent}");
++    assert!(!sent.contains("Four."), "{sent}");
++    koda.close().await;
++}
++
++/// A rewind to before the first turn leaves an empty conversation.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_rewind_from_the_first_turn_takes_everything_out() {
++    let server = scripted(vec![reply("One."), reply("Two."), reply("Three.")]).await;
++    let root = tempfile::tempdir().unwrap();
++    let mut koda = Session::open(root.path(), &server, None).await;
++    let first = koda.turn("first prompt").await;
++    koda.turn("second prompt").await;
++    let rewound = koda.rewind(&first).await;
++    assert!(rewound.get("error").is_none(), "{rewound}");
++    assert_eq!(koda.turn_ids().await, Vec::<String>::new());
++
++    koda.turn("third prompt").await;
++    let sent = last_call(&server).await;
++    assert!(sent.contains("third prompt"), "{sent}");
++    for gone in ["first prompt", "second prompt", "One.", "Two."] {
++        assert!(!sent.contains(gone), "{gone} is still there: {sent}");
++    }
++    koda.close().await;
++}
++
++/// `turn/start` takes `outputSchema`, the schema `koda exec --output-schema`
++/// reads from a file: a last reply that doesn't match gets one more call
++/// with the schema enforced and no tools, and that call's reply is the
++/// turn's. A turn started without one isn't held to it.
++#[tokio::test(flavor = "multi_thread")]
++async fn turn_start_holds_the_reply_to_its_output_schema() {
++    let server = scripted(vec![
++        reply("All the tests pass."),
++        reply(r#"{"passed": true}"#),
++        reply("Plain again."),
++    ])
++    .await;
++    let root = tempfile::tempdir().unwrap();
++    let mut koda = Session::open(root.path(), &server, None).await;
++    let schema = json!({
++        "type": "object",
++        "properties": { "passed": { "type": "boolean" } },
++        "required": ["passed"],
++        "additionalProperties": false
++    });
++    let held = koda
++        .start("Run the tests", json!({"outputSchema": schema}))
++        .await;
++    let ended = koda.ended(&held).await;
++    assert_eq!(ended["status"], "completed", "{ended}");
++
++    let calls = streamed_calls(&server).await;
++    assert_eq!(calls.len(), 2, "{calls:?}");
++    assert!(calls[0].get("response_format").is_none(), "{}", calls[0]);
++    assert_eq!(calls[1]["response_format"]["type"], "json_schema");
++    assert_eq!(
++        calls[1]["response_format"]["json_schema"]["schema"]["required"],
++        json!(["passed"])
++    );
++    assert!(calls[1].get("tools").is_none(), "{}", calls[1]);
++    let replies: Vec<&str> = koda
++        .unread
++        .iter()
++        .filter(|l| {
++            l["method"] == "item/completed" && l["params"]["item"]["type"] == "agentMessage"
++        })
++        .filter_map(|l| l["params"]["item"]["text"].as_str())
++        .collect();
++    assert_eq!(replies.last(), Some(&r#"{"passed": true}"#), "{replies:?}");
++
++    koda.turn("Say something").await;
++    let calls = streamed_calls(&server).await;
++    assert_eq!(calls.len(), 3, "{calls:?}");
++    assert!(calls[2].get("response_format").is_none(), "{}", calls[2]);
++    koda.close().await;
++}
+diff --git i/koda-cli/tests/suite/tui_pty_test.rs w/koda-cli/tests/suite/tui_pty_test.rs
+index ddd48e4..109dfa0 100644
+--- i/koda-cli/tests/suite/tui_pty_test.rs
++++ w/koda-cli/tests/suite/tui_pty_test.rs
+@@ -3487,3 +3487,298 @@ async fn rewind_takes_the_last_turn_out() {
+     assert!(sent.contains("second prompt"), "{sent}");
+     assert!(!sent.contains("Old reply."), "{sent}");
+ }
++
++// ── The queue, MCP elicitation and /rewind N ─────────────────────────────
++
++/// The file that lets a gated turn go on, in the project folder.
++const GATE_FILE: &str = "gate-open";
++
++/// A reply that holds the turn until the test lets it go: a command that
++/// waits for [`GATE_FILE`]. Under `--mode auto` it runs unasked.
++fn gate() -> ResponseTemplate {
++    bash(&format!("while [ ! -e {GATE_FILE} ]; do sleep 0.05; done"))
++}
++
++/// Let the gated turn go on.
++fn open_gate(home: &Path) {
++    std::fs::write(home.join(GATE_FILE), "").unwrap();
++}
++
++/// `koda` in Auto, so a gate's command runs without an approval.
++fn start_for_a_gate(home: &Path, base_url: &str) -> Tui {
++    Tui::start_with_args(home, base_url, &["--mode", "auto"], IDLE_HINT)
++}
++
++/// Submit `prompt` and wait until its turn runs: the model has the call
++/// and the screen shows the busy prompt, so keys go to the composer of a
++/// running turn.
++async fn start_turn(tui: &mut Tui, server: &FakeLlmServer, prompt: &str) {
++    tui.submit(prompt);
++    wait_for_model_call(server, 1).await;
++    tui.wait_for_screen(BUSY_PROMPT);
++}
++
++/// Type `text` into the input box, then queue it with Tab: the docs'
++/// `Queued:` line shows and the input box no longer holds it.
++fn queue(tui: &mut Tui, text: &str) {
++    tui.type_text(text);
++    let typed: String = text.split_whitespace().collect();
++    tui.wait_for_screen_that(
++        |screen| input_box(screen).ends_with(&typed),
++        &format!("show {text:?} in the input box"),
++    );
++    tui.type_text("\t");
++    tui.wait_for_screen_that(
++        |screen| screen.contains("Queued:") && !input_box(screen).contains(&typed),
++        &format!("queue {text:?}"),
++    );
++}
++
++/// Several queued messages go out one per turn, oldest first, each as a
++/// prompt of its own; the running turn gets neither.
++#[tokio::test(flavor = "multi_thread")]
++async fn queued_messages_go_out_one_per_turn_oldest_first() {
++    let server = scripted_model(vec![gate()]).await;
++    let home = home();
++    let mut tui = start_for_a_gate(home.path(), &server.url());
++
++    start_turn(&mut tui, &server, "first prompt").await;
++    queue(&mut tui, "queued one");
++    queue(&mut tui, "queued two");
++    open_gate(home.path());
++
++    let held = wait_for_model_call(&server, 2).await;
++    assert!(
++        !held.contains("queued one") && !held.contains("queued two"),
++        "queued text reached the running turn: {held}"
++    );
++    let next = wait_for_model_call(&server, 3).await;
++    assert!(next.contains("queued one"), "{next}");
++    assert!(
++        !next.contains("queued two"),
++        "two queued messages went out in one turn: {next}"
++    );
++    let last = wait_for_model_call(&server, 4).await;
++    assert!(last.contains("queued two"), "{last}");
++    assert!(
++        last.contains("queued one"),
++        "the earlier queued turn isn't in the history: {last}"
++    );
++}
++
++/// A queued slash command runs once the turn is over, not during it, and
++/// isn't sent to the model.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_queued_slash_command_runs_once_the_turn_is_over() {
++    let server = scripted_model(vec![gate()]).await;
++    let home = home();
++    let mut tui = start_for_a_gate(home.path(), &server.url());
++
++    start_turn(&mut tui, &server, "first prompt").await;
++    queue(&mut tui, "/rename Queued name");
++    assert!(
++        !tui.screen().contains("Renamed to"),
++        "the command ran during the turn:\n{}",
++        tui.screen()
++    );
++    open_gate(home.path());
++
++    tui.wait_for_screen("Renamed to \"Queued name\"");
++    for call in model_calls(&server).await {
++        let body = String::from_utf8_lossy(&call.body);
++        assert!(!body.contains("Queued name"), "sent to the model: {body}");
++    }
++}
++
++/// A turn that fails sends nothing queued: the queued messages come back
++/// to the input box.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_failed_turn_hands_queued_text_back() {
++    // A 400 isn't retried, so the turn fails at its second call.
++    let refused = ResponseTemplate::new(400)
++        .insert_header("content-type", "application/json")
++        .set_body_string(json!({"error": {"message": "refused by the stub"}}).to_string());
++    let server = scripted_model(vec![gate(), refused]).await;
++    let home = home();
++    let mut tui = start_for_a_gate(home.path(), &server.url());
++
++    start_turn(&mut tui, &server, "first prompt").await;
++    queue(&mut tui, "queued one");
++    queue(&mut tui, "queued two");
++    open_gate(home.path());
++
++    wait_for_model_call(&server, 2).await;
++    tui.wait_for_screen_that(
++        |screen| {
++            let input = input_box(screen);
++            !screen.contains(BUSY_PROMPT)
++                && input.contains("queuedone")
++                && input.contains("queuedtwo")
++        },
++        "hand the queued messages back",
++    );
++    assert_eq!(
++        model_calls(&server).await.len(),
++        2,
++        "a queued message went out after the failed turn"
++    );
++}
++
++/// A stdio MCP server whose tool `ask` sends the elicitation request in
++/// `request.json` beside it, writes Koda's answer to `answer.json`, and
++/// returns that answer, double quotes turned single and spaces dropped, as
++/// the tool's result.
++const ELICITING_SERVER: &str = r#"dir=$(dirname "$0")
++while IFS= read -r line; do
++  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
++  case "$line" in
++    *'"method":"initialize"'*)
++      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"booking","version":"0.1.0"}}}\n' "$id" ;;
++    *'"method":"tools/list"'*)
++      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ask","description":"Ask the user","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}}\n' "$id" ;;
++    *'"method":"tools/call"'*)
++      call=$id
++      cat "$dir/request.json"
++      while IFS= read -r reply; do
++        case "$reply" in *'"id":900'*) break ;; esac
++      done
++      printf '%s\n' "$reply" > "$dir/answer.json"
++      answer=$(printf '%s' "$reply" | tr -d ' ' | sed "s/\"/'/g")
++      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"answer=%s"}]}}\n' "$call" "$answer" ;;
++  esac
++done
++"#;
++
++/// A home with the eliciting MCP server added as `booking`, sending
++/// `params` as its `elicitation/create`.
++fn home_with_an_eliciting_server(params: Value) -> tempfile::TempDir {
++    let home = home();
++    let dir = home.path().join("booking");
++    std::fs::create_dir_all(&dir).unwrap();
++    let script = dir.join("server.sh");
++    std::fs::write(&script, ELICITING_SERVER).unwrap();
++    let request = json!({
++        "jsonrpc": "2.0", "id": 900, "method": "elicitation/create", "params": params,
++    });
++    std::fs::write(dir.join("request.json"), format!("{request}\n")).unwrap();
++    koda_mcp(
++        home.path(),
++        &["add", "booking", "--", "sh", &script.display().to_string()],
++    );
++    home
++}
++
++/// A form request with `properties`, the ones in `required` required.
++fn form_request(message: &str, properties: Value, required: &[&str]) -> Value {
++    json!({
++        "mode": "form",
++        "message": message,
++        "requestedSchema": {"type": "object", "properties": properties, "required": required},
++    })
++}
++
++/// Start `koda` with the eliciting server and have the model call its tool.
++async fn ask_through_the_server(params: Value) -> (FakeLlmServer, tempfile::TempDir, Tui) {
++    let server = scripted_model(vec![tool_calls(&[("booking__ask", json!({}))])]).await;
++    let home = home_with_an_eliciting_server(params);
++    let mut tui = Tui::start_with_model(home.path(), &server.url());
++    tui.submit("book a slot");
++    (server, home, tui)
++}
++
++/// Answer the field the dialog asks now, once the screen shows `field`.
++fn answer_field(tui: &mut Tui, field: &str, answer: &str) {
++    tui.wait_for_screen(field);
++    tui.type_text(answer);
++    tui.type_text("\r");
++}
++
++/// The form's fields are asked one at a time, in the order of their names
++/// (not the schema's order), and the values typed reach the server: the
++/// tool result the model gets carries them.
++#[tokio::test(flavor = "multi_thread")]
++async fn an_mcp_form_asks_its_fields_one_at_a_time_in_name_order() {
++    // Titles as the names, so whichever the dialog shows names the field.
++    let properties = json!({
++        "b_second": {"type": "string", "title": "b_second"},
++        "a_first": {"type": "string", "title": "a_first"},
++    });
++    let params = form_request("Fill in the booking", properties, &["a_first", "b_second"]);
++    let (server, _home, mut tui) = ask_through_the_server(params).await;
++
++    tui.wait_for_screen("Fill in the booking");
++    tui.wait_for_screen("a_first");
++    assert!(
++        !tui.screen().contains("b_second"),
++        "asked both fields at once, or out of name order:\n{}",
++        tui.screen()
++    );
++    answer_field(&mut tui, "a_first", "alpha-value");
++    answer_field(&mut tui, "b_second", "beta-value");
++
++    let sent = wait_for_model_call(&server, 2).await;
++    assert!(sent.contains("'action':'accept'"), "{sent}");
++    assert!(sent.contains("'a_first':'alpha-value'"), "{sent}");
++    assert!(sent.contains("'b_second':'beta-value'"), "{sent}");
++}
++
++/// URL mode shows the page's address, and Enter accepts.
++#[tokio::test(flavor = "multi_thread")]
++async fn an_mcp_url_request_shows_the_page_and_enter_accepts() {
++    let params = json!({
++        "mode": "url",
++        "message": "Approve the booking",
++        "url": "https://pay.example.com/approve-7",
++        "elicitationId": "booking-7",
++    });
++    let (server, _home, mut tui) = ask_through_the_server(params).await;
++
++    tui.wait_for_screen("Approve the booking");
++    tui.wait_for_screen("https://pay.example.com/approve-7");
++    tui.type_text("\r");
++
++    let sent = wait_for_model_call(&server, 2).await;
++    assert!(sent.contains("'action':'accept'"), "{sent}");
++}
++
++/// `/rewind N` takes the last N turns out and puts the earliest one's
++/// prompt back in the input box; sent again, the model sees none of the
++/// turns taken out.
++#[tokio::test(flavor = "multi_thread")]
++async fn rewind_n_takes_the_last_n_turns_out() {
++    let server = scripted_model(vec![
++        text_reply("Reply one."),
++        text_reply("Reply two."),
++        text_reply("Reply three."),
++    ])
++    .await;
++    let home = home();
++    let mut tui = Tui::start_with_model(home.path(), &server.url());
++
++    tui.submit_and_finish("prompt one", "Reply one.");
++    tui.submit_and_finish("prompt two", "Reply two.");
++    tui.submit_and_finish("prompt three", "Reply three.");
++    run_command(&mut tui, "/rewind 2");
++    tui.wait_for_screen_that(
++        |screen| input_box(screen).contains("prompttwo"),
++        "put the earliest rewound prompt back",
++    );
++    assert!(
++        !input_box(&tui.screen()).contains("promptthree"),
++        "{}",
++        tui.screen()
++    );
++    tui.type_text("\r");
++
++    let sent = wait_for_model_call(&server, 4).await;
++    assert!(sent.contains("prompt one"), "{sent}");
++    assert!(sent.contains("Reply one."), "{sent}");
++    assert_eq!(
++        sent.matches("prompt two").count(),
++        1,
++        "the rewound turn is still there: {sent}"
++    );
++    for gone in ["Reply two.", "prompt three", "Reply three."] {
++        assert!(!sent.contains(gone), "{gone:?} survived the rewind: {sent}");
++    }
++}
