@@ -73,7 +73,9 @@ cd /tmp/replay/ref && KODA_EARLIER_BIN=/tmp/replay/base/target/debug/koda \
   token refresh, `mcpServer/oauthLogin/completed`, a bearer token winning
   over a sign-in, open sessions reconnecting, `--scopes` winning over the
   config table. All need a sign-in against a server Koda will connect to.
-- **A queued message's images** (its pasted text is tested).
+- **A queued message's images** (its pasted text is tested): release 0.7.8
+  leaves a file dropped on the terminal during a turn as its path, so a PTY
+  can't put an image in a message to queue.
 - **Esc declining an MCP server's request in the TUI:** the docs say it
   declines and the tool goes on; release 0.7.8 stops the turn instead, so a
   test of the docs fails on the reference.
