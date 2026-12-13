@@ -1,0 +1,33 @@
+# The plan study of the Koda 0.7.8 replay (replays/koda-0.7.8): the task of
+# rebuilding seven features goes to a planner on three models, three times
+# each, and `replay score` measures each plan against the release's history
+# (src/replay.rs). Nothing is built from the plans.
+#
+name = "replay-078-plans-dry"
+replay = "replays/koda-0.7.8"
+# The planners run on Koda 0.9.2, not on the release being rebuilt.
+agent = "df841e1"
+# As runs/swarm-too-many-lines.toml.
+max_context_tokens = 117000
+# The same reading budget for every model (input not read from the cache,
+# plus output); a Claude model sees it count down.
+turn_token_budget = 80000
+repeats = 1
+total_usd = 4.0
+# What the history shows: `mcp-scopes` extends `mcp-login`'s sign-in, and
+# the four MCP features meet in koda-mcp's files.
+builds_on = [["mcp-scopes", "mcp-login"]]
+cluster = ["mcp-login", "mcp-elicitation", "mcp-resources", "mcp-scopes"]
+
+# Prices are dollars per million tokens, Anthropic's list prices read
+# 2026-12-11: input, cache read, cache write (5 minutes), output.
+# A model that does nothing (bin/swarm-stub-model 18431 <a plan's file>),
+# to check the study end to end without a model call.
+[planners.dry]
+provider = "lmstudio"
+model = "stub"
+base_url = "http://127.0.0.1:18431/v1"
+price = { input = 0.0, cache_read = 0.0, cache_write = 0.0, output = 0.0 }
+workers = 4
+usd = 0.01
+minutes = 5

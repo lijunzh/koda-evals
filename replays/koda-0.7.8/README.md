@@ -2,7 +2,7 @@
 
 A feature-sized task with a reference answer: rebuild the seven features
 Koda merged between releases 0.7.7 and 0.7.8 (about 3,050 source lines in
-56 files, 17 of them touched by two or more of the features).
+55 files, 17 of them changed by two or more of the features).
 
 | File | What it is |
 |---|---|
@@ -10,6 +10,8 @@ Koda merged between releases 0.7.7 and 0.7.8 (about 3,050 source lines in
 | `tests-shown.patch` | 21 added tests an agent may see, on top of the release's own |
 | `tests-hidden.patch` | 15 more, held back, on top of the shown ones |
 | `tests.tsv` | Every test that judges the work: its feature, where it came from, shown or hidden |
+| `TASK.md` | The task as every agent gets it |
+| `features.json` | What each feature's commit changed, written by `bin/replay-features`: the plan scorer's truth |
 
 `bin/replay-prepare [--tests] replays/koda-0.7.8 <koda checkout> <out>` builds
 the two trees as detached worktrees of the checkout:
@@ -22,6 +24,16 @@ the two trees as detached worktrees of the checkout:
 - **`out/ref`, the reference:** the base with the seven feature commits back.
   The script stops unless its tree is release 0.7.8's. With `--tests` it also
   gets both patches; that tree's tests are what work is graded against.
+
+With `--start` it also writes **`out/start`, where an agent starts:** a
+repository of the base alone, with none of koda's later history in it, and a
+`replay/` folder holding `TASK.md`, each feature's commit message and
+changelog entries, the shown tests as the test files must end up, and the
+shown rows of `tests.tsv`.
+
+`runs/replay-koda-0.7.8-plans.toml` is the plan study: the task goes to a
+planner on three models, and `koda-eval replay score` measures each plan
+against `features.json` (`src/replay.rs`).
 
 ## The tests
 

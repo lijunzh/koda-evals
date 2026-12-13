@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Write a replay's features.json from the koda checkout: for each feature
+commit in replay.env, its message, the changelog entries it added, and the
+files it changed with the lines it added to each (`new` lists the ones it
+created). The plan scorer reads it
+as the truth about which features meet in which files.
+
+Usage: bin/replay-features <replay folder> <koda checkout>   (FEATURE_IDS in
+replay.env names the features, in FEATURES' order)"""
+import json, os, re, subprocess, sys
+
+replay, koda = sys.argv[1], sys.argv[2]
+env = re.sub(r"#.*", "", open(os.path.join(replay, "replay.env")).read())
+def array(name):
+    return re.search(r"^" + name + r"=\((.*?)\)", env, re.S | re.M).group(1).split()
+commits, ids, fixed = array("FEATURES"), array("FEATURE_IDS"), array("FROM_RELEASE")
+contract = array("CONTRACT")
+def git(*a):
+    return subprocess.run(["git", "-C", koda, *a], check=True, capture_output=True, text=True).stdout
+out = []
+for fid, c in zip(ids, commits, strict=True):
+    subject, body = git("log", "-1", "--format=%s%n%b", c).split("\n", 1)
+    body = "\n".join(l for l in body.splitlines() if not re.match(r"(?i)co-authored-by:|-{5,}$", l)).strip()
+    body = re.sub(r"\n{3,}", "\n\n", body)
+    changelog = [l[1:] for l in git("show", "--format=", "-U0", c, "--", "CHANGELOG.md").splitlines()
+                 if l.startswith("+- ")]
+    files = {}
+    for line in git("show", "--format=", "--numstat", c).splitlines():
+        added, _, path = line.split("\t")
+        if any(path == f or path.startswith(f + "/") for f in fixed):
+            continue
+        files[path] = int(added)
+    tests = {p: n for p, n in files.items() if "/tests/" in p or p in contract}
+    source = {p: n for p, n in files.items() if p not in tests}
+    earlier = re.search(r"^EARLIER=(\S+)", env, re.M).group(1)
+    new = [p for p in source if subprocess.run(["git", "-C", koda, "cat-file", "-e", f"{earlier}:{p}"],
+                                               capture_output=True).returncode != 0]
+    out.append({"id": fid, "pr": int(re.search(r"\(#(\d+)\)$", subject).group(1)),
+                "subject": re.sub(r" \(#\d+\)$", "", subject), "message": body,
+                "changelog": changelog, "source": source, "new": new, "tests": tests})
+json.dump(out, open(os.path.join(replay, "features.json"), "w"), indent=1)
+for f in out:
+    print(f["id"], f["pr"], len(f["source"]), "files", sum(f["source"].values()), "lines", len(f["changelog"]), "changelog")

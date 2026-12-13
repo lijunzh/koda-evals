@@ -15,17 +15,28 @@
 # own. With --tests the reference gets both, which is what work is graded
 # against; the base never gets either.
 #
-# Usage: bin/replay-prepare [--tests] <replay folder> <koda checkout> <out folder>
-#   out/base  the prepared base, a detached worktree of the koda checkout
-#   out/ref   the reference, likewise
+# With --start (which implies --tests) it also writes what an agent is
+# given: a repository of the base alone, with none of the koda checkout's
+# history in it, plus a `replay/` folder: TASK.md, each feature's commit
+# message and changelog entries (from features.json, which
+# bin/replay-features writes), the shown tests as the test files must end
+# up, and the shown rows of tests.tsv.
+#
+# Usage: bin/replay-prepare [--tests|--start] <replay folder> <koda checkout> <out folder>
+#   out/base   the prepared base, a detached worktree of the koda checkout
+#   out/ref    the reference, likewise
+#   out/start  with --start: where an agent starts, a repository of its own
 set -euo pipefail
-tests=0; [ "${1:-}" = "--tests" ] && { tests=1; shift; }
+tests=0; start=0
+case "${1:-}" in --tests) tests=1; shift ;; --start) tests=1; start=1; shift ;; esac
 [ $# -eq 3 ] || { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2; }
 replay="$(cd "$1" && pwd)"; koda="$(cd "$2" && pwd)"; out="$3"
 # shellcheck source=/dev/null
 . "$replay/replay.env"
 mkdir -p "$out"; out="$(cd "$out" && pwd)"
-[ ! -e "$out/base" ] && [ ! -e "$out/ref" ] || { echo "replay-prepare: $out/base or $out/ref exists" >&2; exit 1; }
+for d in base ref start; do
+  [ ! -e "$out/$d" ] || { echo "replay-prepare: $out/$d exists" >&2; exit 1; }
+done
 
 commit() { git -c user.name=replay -c user.email=replay@localhost commit -q "$@"; }
 # Cherry-pick $1 without what the base already has from the release.
@@ -52,12 +63,38 @@ for c in "${FEATURES[@]}"; do pick "$c"; done
   echo "replay-prepare: the reference isn't $RELEASE:" >&2
   git diff --stat HEAD "$RELEASE" >&2; exit 1; }
 
+shown="$(git rev-parse HEAD)"
 if [ "$tests" = 1 ]; then
-  for patch in tests-shown.patch tests-hidden.patch; do
-    [ -f "$replay/$patch" ] || continue
-    git apply --index "$replay/$patch"
-    commit -m "Replay tests: $patch"
-  done
+  git apply --index "$replay/tests-shown.patch"
+  commit -m "Replay tests: tests-shown.patch"
+  shown="$(git rev-parse HEAD)"
+  git apply --index "$replay/tests-hidden.patch"
+  commit -m "Replay tests: tests-hidden.patch"
 fi
 echo "base $base  $out/base"
 echo "ref  $(git rev-parse HEAD)  $out/ref"
+
+if [ "$start" = 1 ]; then
+  mkdir -p "$out/start/replay/tests" "$out/start/replay/features"
+  git -C "$out/base" archive "$base" | tar -x -C "$out/start"
+  # The test files the features changed, as the shown tests leave them.
+  git diff --name-only "$base" "$shown" -- '*/tests/*' "${CONTRACT[@]}" | while IFS= read -r f; do
+    mkdir -p "$out/start/replay/tests/$(dirname "$f")"
+    git show "$shown:$f" > "$out/start/replay/tests/$f"
+  done
+  cp "$replay/TASK.md" "$out/start/replay/TASK.md"
+  awk -F'\t' 'NR == 1 { print "# feature\ttest (nextest: binary, then name)" }
+       NR > 1 && $3 == "shown" { print $1 "\t" $4 }' "$replay/tests.tsv" > "$out/start/replay/tests.tsv"
+  python3 - "$replay/features.json" "$out/start/replay/features" <<'PY'
+import json, sys
+for f in json.load(open(sys.argv[1])):
+    text = f"# {f['id']}\n\n## Commit message\n\n{f['subject']}\n\n{f['message']}".rstrip()
+    text += "\n\n## Changelog entries\n\n" + "\n".join(f["changelog"]) + "\n"
+    open(f"{sys.argv[2]}/{f['id']}.md", "w").write(text)
+PY
+  cd "$out/start"
+  git init -q -b main
+  git add -A
+  commit -m "Koda, ready for the task"
+  echo "start $(git rev-parse HEAD)  $out/start"
+fi
