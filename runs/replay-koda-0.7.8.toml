@@ -30,7 +30,10 @@ workers = 4
 usd = 2.0
 minutes = 20
 
-# Four at a time. A piece's limits are these times its features.
+# Four at a time. A piece's limits are these times its features. The token
+# budget is what a Claude model sees count down, so it can pace itself
+# before the dollar limit cuts it off: about $5 of Sonnet for a feature, by
+# experiment 2's pieces ($4.25 a million budget tokens).
 [worker]
 provider = "anthropic"
 model = "claude-sonnet-5-5"
@@ -39,6 +42,7 @@ workers = 4
 piece_usd = 6.0
 piece_minutes = 60
 total_usd = 40.0
+turn_token_budget = 1200000
 
 [merger]
 provider = "anthropic"

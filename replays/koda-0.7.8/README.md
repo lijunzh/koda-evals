@@ -31,6 +31,12 @@ repository of the base alone, with none of koda's later history in it, and a
 changelog entries, the shown tests as the test files must end up, and the
 shown rows of `tests.tsv`.
 
+`runs/replay-koda-0.7.8.toml` is the arms' run file. `koda-eval replay
+prepare-arms` builds the base once (its `koda`, its target folder, the list
+of tests that pass on it) and `koda-eval replay grade <run file> <arm> <its
+repository>` judges any arm's work with the tests below; `plan-arm` and
+`run-arm` are the koda arm (`src/replay_arm.rs`).
+
 `runs/replay-koda-0.7.8-plans.toml` is the plan study: the task goes to a
 planner on three models, and `koda-eval replay score` measures each plan
 against `features.json` (`src/replay.rs`).
@@ -56,6 +62,9 @@ against `features.json` (`src/replay.rs`).
   the crate's test-only hooks. They fix five names in `koda_mcp::oauth`
   (`login_unchecked`, its `authorization_url` and `wait`, `credentials_path`,
   `has_credentials`, `logout`).
+- **One of the release's tests can't tell:**
+  `exec_declines_an_mcp_servers_request_for_input` passes on the base too,
+  where nothing answers the server's request. The other 52 fail there.
 - **One hidden test needs the base's binary:**
   `a_rewind_is_refused_for_a_turn_from_an_earlier_koda` runs the `koda` that
   `KODA_EARLIER_BIN` names to write a session from before turns recorded
@@ -71,6 +80,11 @@ against `features.json` (`src/replay.rs`).
 - The shown tests alone (the reference with `tests-shown.patch` only):
   `koda-cli`'s 282 pass, `cargo clippy -p koda-cli --all-targets -- -D
   warnings` and `cargo fmt --check` are clean.
+
+- The checker on the reference's code in the starting repository: 53 of 53,
+  and all 3,512 base tests still pass. On the starting repository
+  untouched: 1 of 53 (the test above), with four packages whose tests don't
+  build against the base.
 
 ```bash
 bin/replay-prepare --tests replays/koda-0.7.8 ~/repo/koda /tmp/replay

@@ -264,6 +264,9 @@ pub struct Grade {
     pub regressions: Vec<String>,
     /// Failures that passed when run again, alone.
     pub passed_on_rerun: Vec<String>,
+    /// Listed tests that no run reported, pass or fail: with a build that
+    /// went through, a sign the grade itself is wrong.
+    pub not_run: Vec<String>,
     /// Changes to what the task said to leave alone.
     pub rule_breaks: Vec<String>,
     pub seconds: u64,
@@ -340,6 +343,19 @@ pub fn grade(name: &str, replay: &Path, root: &Path, arm: &str, dir: &Path) -> R
         Ok(())
     };
     put(&dirs.tree("ref"), &graded)?;
+    // Cargo trusts file times, and a copy's sources can be older than the
+    // target folder it was given: without this the first check here ran
+    // the base's test binaries against the reference's code and reported
+    // that none of the listed tests passed.
+    let touched = Command::new("find")
+        .arg(&work)
+        .args([
+            "-name", "target", "-prune", "-o", "-name", "*.rs", "-exec", "touch", "{}", "+",
+        ])
+        .status()?;
+    if !touched.success() {
+        bail!("couldn't touch the sources in {}", work.display());
+    }
 
     let target = work.join("target");
     grade.fmt = cargo(&work, &target, &["fmt", "--all", "--", "--check"])?
@@ -419,6 +435,11 @@ pub fn grade(name: &str, replay: &Path, root: &Path, arm: &str, dir: &Path) -> R
     }
 
     grade.features = by_feature(&listed, &seen, grade.hidden_built);
+    grade.not_run = listed
+        .iter()
+        .filter(|t| !seen.contains_key(&t.name))
+        .map(|t| t.name.clone())
+        .collect();
     let graded_names: BTreeSet<&str> = listed.iter().map(|t| t.name.as_str()).collect();
     for name in baseline
         .passing
@@ -489,6 +510,13 @@ fn print_grade(g: &Grade) {
         g.passed_on_rerun.len(),
         g.seconds
     );
+    if !g.not_run.is_empty() {
+        println!(
+            "{} LISTED TESTS DID NOT RUN (their package didn't build, or the grade is wrong): {} ...",
+            g.not_run.len(),
+            g.not_run[0]
+        );
+    }
     if !g.hidden_built {
         println!("the held-back tests didn't build against this code");
     }

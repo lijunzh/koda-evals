@@ -33,8 +33,8 @@ pub struct Arms {
     pub planner: Planner,
     /// Koda's `turn_token_budget` for the planner.
     pub planner_turn_token_budget: u64,
-    /// The workers: `piece_usd` and `piece_minutes` are for each feature a
-    /// piece holds (a groundwork piece counts as one).
+    /// The workers: `piece_usd`, `piece_minutes` and `turn_token_budget` are
+    /// for each feature a piece holds (a groundwork piece counts as one).
     pub worker: Arm,
     /// The merge worker: `piece_usd` and `piece_minutes` are for one merge.
     pub merger: Arm,
@@ -524,7 +524,7 @@ pub fn run_arm(arms: &Arms, root: &Path, koda_repo: &Path, keystore: &Path) -> R
                 prompt: worker_prompt(piece, &task),
                 usd_limit: arms.worker.piece_usd * weight as f64,
                 minutes: arms.worker.piece_minutes * weight,
-                turn_token_budget: arms.worker.turn_token_budget,
+                turn_token_budget: arms.worker.turn_token_budget.map(|b| b * weight),
                 resume: None,
                 stem: "transcript".into(),
                 mode: "auto",

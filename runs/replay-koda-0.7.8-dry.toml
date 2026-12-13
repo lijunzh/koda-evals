@@ -1,0 +1,45 @@
+# The arms of the Koda 0.7.8 replay (replays/koda-0.7.8): seven features
+# rebuilt by one session, by seven workers at once, and by Koda with a plan.
+# `replay grade` judges every arm the same way; `replay plan-arm` and
+# `replay run-arm` are the Koda arm (src/replay_arm.rs). The Claude Code arms
+# work in copies of the same starting repository and are only graded here.
+#
+name = "replay-078-dry"
+replay = "replays/koda-0.7.8"
+# Koda 0.9.2 does the work, not the release being rebuilt.
+agent = "df841e1"
+max_context_tokens = 117000
+builds_on = [["mcp-scopes", "mcp-login"]]
+cluster = ["mcp-login", "mcp-elicitation", "mcp-resources", "mcp-scopes"]
+planner_turn_token_budget = 80000
+
+# A model that does nothing (bin/swarm-stub-model 18431 <a plan's file>),
+# to check the koda arm end to end without a model call: the planner's
+# answer is the file, and every worker changes nothing.
+[planner]
+provider = "lmstudio"
+model = "stub"
+base_url = "http://127.0.0.1:18431/v1"
+price = { input = 0.0, cache_read = 0.0, cache_write = 0.0, output = 0.0 }
+workers = 2
+usd = 0.01
+minutes = 5
+
+[worker]
+provider = "lmstudio"
+model = "stub"
+base_url = "http://127.0.0.1:18431/v1"
+price = { input = 0.0, cache_read = 0.0, cache_write = 0.0, output = 0.0 }
+workers = 2
+piece_usd = 0.01
+piece_minutes = 5
+total_usd = 0.05
+
+[merger]
+provider = "lmstudio"
+model = "stub"
+base_url = "http://127.0.0.1:18431/v1"
+price = { input = 0.0, cache_read = 0.0, cache_write = 0.0, output = 0.0 }
+piece_usd = 0.01
+piece_minutes = 5
+total_usd = 0.05
