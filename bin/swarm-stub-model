@@ -3,7 +3,8 @@
 OpenAI-compatible server on 127.0.0.1 (port 18431, or argv[1]) that answers
 every chat request with one line of text and a usage block, streamed or not.
 It checks the driver end to end (launch, events, limits, checker, report)
-without a model call. Stop it with Ctrl-C."""
+without a model call. With a file as argv[2], the reply is that file's text
+instead: a plan, for a dry run of `swarm plan`. Stop it with Ctrl-C."""
 import json
 import sys
 import time
@@ -53,4 +54,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 18431
+    if len(sys.argv) > 2:
+        with open(sys.argv[2]) as f:
+            TEXT = f.read()
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

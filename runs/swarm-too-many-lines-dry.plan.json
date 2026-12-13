@@ -1,0 +1,144 @@
+{
+ "rationale": "dry run: by crate, the turn loop first",
+ "pieces": [
+  {
+   "id": "a",
+   "sites": [
+    "koda-core/src/inference.rs:333",
+    "koda-core/src/inference.rs:899",
+    "koda-core/src/inference.rs:1402",
+    "koda-core/src/inference.rs:2017",
+    "koda-core/src/inference.rs:2152",
+    "koda-core/src/inference.rs:2479",
+    "koda-core/src/inference.rs:2708"
+   ],
+   "files": [],
+   "notes": "The turn loop: keep the Step<T> shape.",
+   "after": []
+  },
+  {
+   "id": "b",
+   "sites": [
+    "koda-core/src/compact.rs:257",
+    "koda-core/src/config.rs:375",
+    "koda-core/src/prompt.rs:103",
+    "koda-core/src/session.rs:784",
+    "koda-core/src/sub_agent_dispatch.rs:390",
+    "koda-core/src/sub_agent_dispatch.rs:1315",
+    "koda-core/src/tool_dispatch.rs:248",
+    "koda-core/src/tool_dispatch.rs:775",
+    "koda-core/src/tools/file_tools.rs:37",
+    "koda-core/src/tools/grep.rs:186",
+    "koda-core/src/tools/shell.rs:208",
+    "koda-core/src/tools/shell.rs:735",
+    "koda-core/src/tools/web_fetch.rs:898",
+    "koda-core/src/tools/mod.rs:924"
+   ],
+   "files": [],
+   "notes": "",
+   "after": [
+    "a"
+   ]
+  },
+  {
+   "id": "c0",
+   "sites": [
+    "koda-cli/src/app.rs:605",
+    "koda-cli/src/headless.rs:95",
+    "koda-cli/src/headless.rs:736"
+   ],
+   "files": [],
+   "notes": "",
+   "after": []
+  },
+  {
+   "id": "c1",
+   "sites": [
+    "koda-command/src/bash_safety.rs:1351",
+    "koda-command/src/parse_command.rs:1896",
+    "koda-command/src/parse_command.rs:2188"
+   ],
+   "files": [],
+   "notes": "",
+   "after": []
+  },
+  {
+   "id": "c2",
+   "sites": [
+    "koda-git/src/worktree.rs:66"
+   ],
+   "files": [],
+   "notes": "",
+   "after": []
+  },
+  {
+   "id": "c3",
+   "sites": [
+    "koda-providers/src/anthropic.rs:771",
+    "koda-providers/src/provider_catalog.rs:84"
+   ],
+   "files": [],
+   "notes": "",
+   "after": []
+  },
+  {
+   "id": "c4",
+   "sites": [
+    "koda-server/src/command_exec.rs:258",
+    "koda-server/src/config_file.rs:366",
+    "koda-server/src/events.rs:480",
+    "koda-server/src/history.rs:454",
+    "koda-server/src/host.rs:502",
+    "koda-server/src/host.rs:2523",
+    "koda-server/src/session/mod.rs:320",
+    "koda-server/src/session/mod.rs:851",
+    "koda-server/src/session/mod.rs:1396",
+    "koda-server/src/socket.rs:269",
+    "koda-server/src/socket.rs:745",
+    "koda-server/src/socket.rs:1470",
+    "koda-server/src/socket.rs:1831"
+   ],
+   "files": [],
+   "notes": "",
+   "after": []
+  },
+  {
+   "id": "c5",
+   "sites": [
+    "koda-state/src/db/queries.rs:464",
+    "koda-state/src/db/mod.rs:349",
+    "koda-state/src/memories.rs:335"
+   ],
+   "files": [],
+   "notes": "",
+   "after": []
+  },
+  {
+   "id": "c6",
+   "sites": [
+    "koda-tui/src/composer/keymap.rs:325",
+    "koda-tui/src/composer/textarea.rs:669",
+    "koda-tui/src/composer/textarea.rs:803",
+    "koda-tui/src/inference/crossterm_handler.rs:137",
+    "koda-tui/src/inference/select_loop.rs:161",
+    "koda-tui/src/tui_commands.rs:41",
+    "koda-tui/src/tui_context/events.rs:94",
+    "koda-tui/src/tui_context/menus.rs:555",
+    "koda-tui/src/tui_context/menus.rs:752",
+    "koda-tui/src/tui_context/reconnect.rs:27",
+    "koda-tui/src/tui_context/mod.rs:464",
+    "koda-tui/src/tui_context/mod.rs:847",
+    "koda-tui/src/tui_context/mod.rs:1108",
+    "koda-tui/src/tui_render.rs:767",
+    "koda-tui/src/tui_render.rs:928",
+    "koda-tui/src/tui_render.rs:1660",
+    "koda-tui/src/tui_viewport.rs:28",
+    "koda-tui/src/tui_viewport.rs:387",
+    "koda-tui/src/widgets/status_bar.rs:116"
+   ],
+   "files": [],
+   "notes": "",
+   "after": []
+  }
+ ]
+}

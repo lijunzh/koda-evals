@@ -16,6 +16,9 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
+# The swarm checker's signature step (src/signatures.rs) parses Rust.
+syn = { version = "2", features = ["full"] }
+quote = "1"
 toml = "0.9"
 
 [dev-dependencies]

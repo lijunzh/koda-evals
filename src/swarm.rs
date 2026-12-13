@@ -51,7 +51,55 @@ pub struct Plan {
     pub lint: String,
     pub max_sites: usize,
     pub max_context_tokens: u64,
+    /// At most this many `expect`s for the lint in one arm; past it the
+    /// arm fails the `attributes` step in the report.
+    #[serde(default)]
+    pub expect_budget: Option<usize>,
+    /// A model that splits the sites into pieces (`swarm plan`), in place
+    /// of the driver's own cut by file.
+    #[serde(default)]
+    pub planner: Option<Planner>,
+    /// Files that are owned copies of a peer's code (file -> upstream),
+    /// kept as upstream has them so later syncs stay merges. Their sites
+    /// get an `expect` instead of a split, outside `expect_budget`.
+    #[serde(default)]
+    pub owned_copies: BTreeMap<String, String>,
     pub arms: BTreeMap<String, Arm>,
+}
+
+/// The model that writes the plan: one read-only `koda exec`, its answer
+/// held to [`PLAN_SCHEMA`] with `--output-schema`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Planner {
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    pub price: Price,
+    /// How many workers the plan is for, as the prompt tells it.
+    pub workers: usize,
+    pub usd: f64,
+    pub minutes: u64,
+}
+
+impl Planner {
+    /// The planner as an arm, for [`exec`].
+    fn arm(&self) -> Arm {
+        Arm {
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            base_url: self.base_url.clone(),
+            price: self.price,
+            workers: 1,
+            piece_usd: self.usd,
+            piece_minutes: self.minutes,
+            total_usd: self.usd,
+            turn_token_budget: None,
+            rerun_failed_of: None,
+            control_of: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -164,9 +212,18 @@ pub fn load(path: &Path) -> Result<Plan> {
 
 // ---------------------------------------------------------------- layout
 
+/// A run's folders: its records under `~/.cache/koda-swarm/<name>`, its
+/// checkouts and builds under [`WORK_ROOT`]`/<name>`.
 struct Dirs {
     root: PathBuf,
+    work: PathBuf,
 }
+
+/// Where checkouts go: a short path. koda-sandbox's tests bind unix
+/// sockets under the target folder, and past macOS's 104 bytes five of them
+/// fail on untouched `main` (experiment 1: a checkout 6 characters longer
+/// failed one more). Lost on a reboot, which a run's records aren't.
+const WORK_ROOT: &str = "/tmp/ks";
 
 impl Dirs {
     fn new(plan: &Plan) -> Dirs {
@@ -175,16 +232,24 @@ impl Dirs {
                 .join(".cache")
                 .join("koda-swarm")
                 .join(&plan.name),
+            work: Path::new(WORK_ROOT).join(&plan.name),
         }
     }
     fn base(&self) -> PathBuf {
-        self.root.join("base")
+        self.work.join("base")
     }
     fn seed(&self) -> PathBuf {
-        self.root.join("seed-target")
+        self.work.join("seed")
+    }
+    /// A worker's or session's checkout.
+    fn checkout(&self, arm: &str, piece: &str) -> PathBuf {
+        self.work.join(arm).join(piece)
     }
     fn pieces(&self) -> PathBuf {
         self.root.join("pieces.json")
+    }
+    fn sites(&self) -> PathBuf {
+        self.root.join("sites.json")
     }
     fn prepared(&self) -> PathBuf {
         self.root.join("prepared.json")
@@ -203,14 +268,53 @@ pub struct Site {
     pub line: u64,
     pub col: u64,
     pub text: String,
+    /// The function a `too_many_lines` hit is about, and its length in
+    /// code lines as clippy counts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<u64>,
+}
+
+impl Site {
+    /// How a site is named in prompts and plans: `file:line`.
+    fn key(&self) -> String {
+        format!("{}:{}", self.file, self.line)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Piece {
     pub id: String,
+    /// The piece's crate; a planned piece across crates names them all,
+    /// joined with `+`.
     pub krate: String,
     pub files: Vec<String>,
     pub sites: Vec<Site>,
+    /// What the planner tells this piece's worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    /// Pieces this one starts after: its checkout gets their passing
+    /// commits first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+}
+
+impl Piece {
+    fn crates(&self) -> BTreeSet<String> {
+        self.files.iter().map(|f| crate_of(f)).collect()
+    }
+    /// The functions this piece is about, for the signature step.
+    fn functions(&self) -> Vec<String> {
+        self.sites
+            .iter()
+            .filter_map(|s| s.function.clone())
+            .collect()
+    }
+}
+
+fn crate_of(file: &str) -> String {
+    file.split('/').next().unwrap_or_default().to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,6 +329,7 @@ struct Prepared {
 pub fn prepare(plan: &Plan, koda_repo: &Path) -> Result<()> {
     let dirs = Dirs::new(plan);
     std::fs::create_dir_all(&dirs.root)?;
+    std::fs::create_dir_all(&dirs.work)?;
     let built = build::ensure(koda_repo, &plan.base)?;
     let base = dirs.base();
     if !base.exists() {
@@ -282,20 +387,31 @@ pub fn prepare(plan: &Plan, koda_repo: &Path) -> Result<()> {
     )?;
 
     let sites = lint_sites(&hits, &lint_flag);
-    let pieces = cut(sites, plan.max_sites);
-    std::fs::write(dirs.pieces(), serde_json::to_string_pretty(&pieces)?)?;
+    std::fs::write(dirs.sites(), serde_json::to_string_pretty(&sites)?)?;
+    // With a planner, the pieces come from `swarm plan`.
+    let pieces = if plan.planner.is_some() {
+        Vec::new()
+    } else {
+        let pieces = cut(sites.clone(), plan.max_sites);
+        std::fs::write(dirs.pieces(), serde_json::to_string_pretty(&pieces)?)?;
+        pieces
+    };
     let prepared = Prepared {
         base_sha: built.sha,
         koda_bin: built.bin,
         seconds,
     };
     std::fs::write(dirs.prepared(), serde_json::to_string_pretty(&prepared)?)?;
-    let n: usize = pieces.iter().map(|p| p.sites.len()).sum();
     eprintln!(
-        "prepared {}: {} sites in {} pieces; builds {:?}",
+        "prepared {}: {} sites, {} pieces{}; builds {:?}",
         dirs.root.display(),
-        n,
+        sites.len(),
         pieces.len(),
+        if plan.planner.is_some() {
+            " (run `swarm plan` for them)"
+        } else {
+            ""
+        },
         prepared.seconds
     );
     Ok(())
@@ -331,15 +447,41 @@ fn lint_sites(json_lines: &str, lint_flag: &str) -> Vec<Site> {
                 .unwrap_or_default()
                 .trim()
                 .to_string();
+            let (function, lines) = if lint_flag == "clippy::too_many_lines" {
+                (
+                    fn_name(&text),
+                    m["message"]["message"].as_str().and_then(line_count),
+                )
+            } else {
+                (None, None)
+            };
             sites.push(Site {
                 file,
                 line,
                 col,
                 text,
+                function,
+                lines,
             });
         }
     }
     sites
+}
+
+/// The function a signature line declares: `pub async fn run(` → `run`.
+fn fn_name(sig: &str) -> Option<String> {
+    let rest = sig.split("fn ").nth(1)?;
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// `this function has too many lines (418/100)` → 418.
+fn line_count(message: &str) -> Option<u64> {
+    let inner = message.rsplit_once('(')?.1;
+    inner.split('/').next()?.parse().ok()
 }
 
 /// Pieces of whole files, one crate each, at most `max` sites unless one
@@ -391,12 +533,73 @@ fn piece(krate: &str, files: Vec<(String, Vec<Site>)>) -> Piece {
         krate: krate.to_string(),
         files: files.into_iter().map(|f| f.0).collect(),
         sites,
+        notes: None,
+        after: Vec::new(),
     }
 }
 
 // ---------------------------------------------------------------- prompt
 
-fn rules(lint: &str) -> String {
+/// The rules every worker, session or lead gets for the lint. `seeded`:
+/// whether the checkout's `target/` already has the sandbox's worker.
+fn rules(plan: &Plan, sites: usize, seeded: bool) -> String {
+    let lint = &plan.lint;
+    let fs_worker = if seeded {
+        "The sandbox's `koda-fs-worker` is already built in target/.\n".to_string()
+    } else {
+        "Build the sandbox's worker once before running tests: \
+         `cargo build -p koda-sandbox --bins` (without it 26 koda-core tests fail).\n"
+            .to_string()
+    };
+    if lint == "too_many_lines" {
+        let budget = plan
+            .expect_budget
+            .map(|b| format!(" The whole job allows at most {b} of them for its {sites} sites."))
+            .unwrap_or_default();
+        let owned = if plan.owned_copies.is_empty() {
+            String::new()
+        } else {
+            let list: String = plan
+                .owned_copies
+                .iter()
+                .map(|(f, up)| format!("  `{f}`: {up}\n"))
+                .collect();
+            format!(
+                "- These files are owned copies of a peer's code, kept as upstream has them so \
+                 later syncs stay merges:\n{list}\
+                 Don't split, move or rewrite anything in them. Put \
+                 `#[expect(clippy::too_many_lines, reason = \"owned copy of <upstream>; kept as \
+                 upstream has it\")]` on each site in them instead; these don't count against \
+                 the limit on `expect`s above.\n"
+            )
+        };
+        return format!(
+            "Rules for each `clippy::too_many_lines` site (a function over the limit of 100 code \
+             lines):\n\
+             - Bring the function under the limit by extracting helpers that each do one thing \
+             and are named for what they do, so the function reads as a sequence of steps. Move \
+             code rather than rewrite it; behaviour stays the same.\n\
+             - Keep the function's name, parameters, return type and visibility, and every `pub` \
+             item, as they are: no caller may change. New helpers are private, or `pub(crate)` / \
+             `pub(super)` in a new submodule; add no `pub` item.\n\
+             - New helpers stay under the limit too, and no other function may go over it.\n\
+             - Cohesion over line count: when the function is a table or a flat dispatch that \
+             splitting would make worse to read, keep it and put \
+             `#[expect(clippy::too_many_lines, reason = \"...\")]` on that function, the reason \
+             saying why. Never `allow`, never a module- or crate-level attribute.{budget}\n\
+             {owned}\
+             - Edit only the files listed. A new module file beside one of them, or in a folder \
+             named after one, is allowed, with its `mod` line. Don't commit, and don't touch \
+             Cargo.toml, clippy.toml or lint settings.\n\
+             - Check before you finish, from the project root:\n\
+               `cargo clippy -p CRATE --lib --bins -- -W clippy::too_many_lines` must show none \
+             of your functions and no new hit;\n\
+               `cargo clippy -p CRATE --all-targets -- -D warnings` must pass;\n\
+               `cargo nextest run -p CRATE` must pass;\n\
+               `cargo fmt --all`.\n\
+             {fs_worker}"
+        );
+    }
     format!(
         "Rules for each `clippy::{lint}` site:\n\
          - If the byte offset can fall inside a multi-byte UTF-8 character (an offset computed \
@@ -417,32 +620,51 @@ fn rules(lint: &str) -> String {
            `cargo clippy -p CRATE --all-targets -- -D warnings` must pass;\n\
            `cargo nextest run -p CRATE` must pass;\n\
            `cargo fmt --all`.\n\
-         The sandbox's `koda-fs-worker` is already built in target/.\n"
+         {fs_worker}"
     )
 }
 
 fn site_list(p: &Piece) -> String {
+    sites_text(&p.sites)
+}
+
+fn sites_text(sites: &[Site]) -> String {
     let mut s = String::new();
-    for site in &p.sites {
-        s.push_str(&format!(
-            "- {}:{}:{}  `{}`\n",
-            site.file, site.line, site.col, site.text
-        ));
+    for site in sites {
+        match (&site.function, site.lines) {
+            (Some(f), Some(n)) => {
+                s.push_str(&format!("- {}  `{f}`, {n} lines\n", site.key()));
+            }
+            _ => s.push_str(&format!(
+                "- {}:{}:{}  `{}`\n",
+                site.file, site.line, site.col, site.text
+            )),
+        }
     }
     s
 }
 
-fn worker_prompt(plan: &Plan, p: &Piece) -> String {
+fn worker_prompt(plan: &Plan, p: &Piece, all_sites: usize) -> String {
+    let notes = p
+        .notes
+        .as_ref()
+        .map(|n| format!("Notes from the plan for this piece: {n}\n\n"))
+        .unwrap_or_default();
+    let krate = if p.crates().len() == 1 {
+        p.krate.clone()
+    } else {
+        "<the crate of the file>".to_string()
+    };
     format!(
-        "Fix the `clippy::{lint}` warnings at these sites in crate `{krate}` ({n} sites, files: \
+        "Fix the `clippy::{lint}` warnings at these sites in crate `{shown}` ({n} sites, files: \
          {files}). Line numbers are from the start; read around each site rather than whole \
-         files.\n\n{sites}\n{rules}",
+         files.\n\n{sites}\n{notes}{rules}",
         lint = plan.lint,
-        krate = p.krate,
+        shown = p.krate,
         n = p.sites.len(),
         files = p.files.join(", "),
         sites = site_list(p),
-        rules = rules(&plan.lint).replace("CRATE", &p.krate),
+        rules = rules(plan, all_sites, true).replace("CRATE", &krate),
     )
 }
 
@@ -462,8 +684,353 @@ fn control_prompt(plan: &Plan, pieces: &[Piece]) -> String {
             site_list(p)
         ));
     }
-    s.push_str(&rules(&plan.lint).replace("CRATE", "<crate of the piece>"));
+    let n = pieces.iter().map(|p| p.sites.len()).sum();
+    s.push_str(&rules(plan, n, true).replace("CRATE", "<crate of the piece>"));
     s
+}
+
+/// The task one Claude Code session, lead or team gets: every site, the
+/// rules, and how its work is graded. The same text for each such arm.
+pub fn task_text(plan: &Plan) -> Result<String> {
+    let sites = load_sites(&Dirs::new(plan))?;
+    Ok(format!(
+        "Fix every `clippy::{lint}` warning in this repository's production code: {n} sites, \
+         listed below with each function's length in code lines. Line numbers are from the \
+         start; read around each site rather than whole files.\n\n{list}\n{rules}\n\
+         When you are done, the work is graded as it stands in this checkout against commit \
+         {base}: the rules above, the crate tests, and the full CI gate.\n",
+        lint = plan.lint,
+        n = sites.len(),
+        list = sites_text(&sites),
+        rules = rules(plan, sites.len(), false).replace("CRATE", "<the crate>"),
+        base = plan.base,
+    ))
+}
+
+// ---------------------------------------------------------------- plan
+
+/// What the planner's last reply must be (`--output-schema`).
+const PLAN_SCHEMA: &str = r#"{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["rationale", "pieces"],
+  "properties": {
+    "rationale": {"type": "string"},
+    "pieces": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "sites", "files", "notes", "after"],
+        "properties": {
+          "id": {"type": "string"},
+          "sites": {"type": "array", "items": {"type": "string"}},
+          "files": {"type": "array", "items": {"type": "string"}},
+          "notes": {"type": "string"},
+          "after": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    }
+  }
+}"#;
+
+fn planner_prompt(plan: &Plan, planner: &Planner, sites: &[Site]) -> String {
+    format!(
+        "Plan the work below for {w} workers who run at the same time. Each worker has its own \
+         checkout of this repository and sees only its own piece and its notes; they can't talk \
+         to each other. Read and search the code as much as you need; don't edit anything.\n\n\
+         Answer with only a JSON object:\n\
+         - `pieces`: each with an `id`; the `sites` it covers, written exactly as listed below \
+         (`file:line`); the `files` its worker may edit; `notes` for its worker (what to watch \
+         for, conventions to share with other pieces, which sites deserve an `expect`); and \
+         `after`, the ids of pieces whose passing work is applied to this piece's checkout \
+         before it starts. `after` makes a piece wait, so use it only where a piece needs \
+         another's result. Two pieces that edit the same file without `after` between them may \
+         conflict when their work is merged, and the later one is then lost.\n\
+         - Every site in exactly one piece.\n\
+         - `rationale`: how you split the work and why.\n\n\
+         The job: fix every `clippy::{lint}` site in production code, {n} sites, listed with \
+         each function's length in code lines:\n\n{list}\n\
+         The rules every worker gets:\n\n{rules}",
+        w = planner.workers,
+        lint = plan.lint,
+        n = sites.len(),
+        list = sites_text(sites),
+        rules = rules(plan, sites.len(), true).replace("CRATE", "<the crate>"),
+    )
+}
+
+/// Run the planner and write `pieces.json` from its answer.
+pub fn plan_pieces(plan: &Plan, koda_repo: &Path, keystore: &Path) -> Result<()> {
+    let planner = plan
+        .planner
+        .as_ref()
+        .context("the run file has no [planner]")?;
+    let dirs = Dirs::new(plan);
+    let prepared = load_prepared(&dirs)?;
+    let sites = load_sites(&dirs)?;
+    let here = dirs.root.join("planner");
+    let wt = dirs.checkout("planner", "wt");
+    std::fs::create_dir_all(&here)?;
+    checkout(koda_repo, &dirs, &prepared.base_sha, &wt, &[])?;
+    let schema = here.join("plan.schema.json");
+    std::fs::write(&schema, PLAN_SCHEMA)?;
+    let arm = planner.arm();
+    let keys = if arm.base_url.is_some() {
+        BTreeMap::new()
+    } else {
+        keystore_keys(keystore)?
+    };
+    let config = here.join("config");
+    let _ = std::fs::remove_dir_all(&config);
+    let session = exec(
+        &Launch {
+            bin: &prepared.koda_bin,
+            arm: &arm,
+            plan,
+            keys: &keys,
+            project: &wt,
+            config: &config,
+            out: &here,
+            prompt: planner_prompt(plan, planner, &sites),
+            usd_limit: planner.usd,
+            minutes: planner.minutes,
+            turn_token_budget: None,
+            resume: None,
+            stem: "transcript".into(),
+            mode: "plan",
+            output_schema: Some(schema),
+        },
+        &AtomicBool::new(false),
+        &Mutex::new(0.0),
+    )?;
+    std::fs::write(
+        here.join("session.json"),
+        serde_json::to_string_pretty(&session)?,
+    )?;
+    eprintln!(
+        "planner {}: ${:.3}, {} calls, {}s{}",
+        planner.model,
+        session.usd,
+        session.usage.calls,
+        session.wall_secs,
+        session
+            .stopped
+            .as_ref()
+            .map(|s| format!(", stopped: {s}"))
+            .unwrap_or_default()
+    );
+    let reply = session
+        .response
+        .clone()
+        .filter(|r| !r.trim().is_empty())
+        .with_context(|| {
+            format!(
+                "the planner gave no answer ({})",
+                session.error.clone().unwrap_or_default()
+            )
+        })?;
+    let value: Value = serde_json::from_str(unfence(&reply)).context("the planner's answer")?;
+    std::fs::write(
+        dirs.root.join("plan.json"),
+        serde_json::to_string_pretty(&value)?,
+    )?;
+    let pieces = pieces_from_plan(&sites, &value)?;
+    std::fs::write(dirs.pieces(), serde_json::to_string_pretty(&pieces)?)?;
+    eprintln!(
+        "{} pieces, {} with `after`; {}",
+        pieces.len(),
+        pieces.iter().filter(|p| !p.after.is_empty()).count(),
+        dirs.pieces().display()
+    );
+    Ok(())
+}
+
+/// A reply inside a ```json fence, unwrapped.
+fn unfence(s: &str) -> &str {
+    let s = s.trim();
+    let Some(rest) = s.strip_prefix("```") else {
+        return s;
+    };
+    let rest = rest.split_once('\n').map_or("", |(_, r)| r);
+    rest.strip_suffix("```").unwrap_or(rest).trim()
+}
+
+/// The pieces a planner's answer describes, checked: ids unique, every
+/// site in exactly one piece, `after` naming pieces that exist, no cycle.
+/// A piece's files include its sites' files.
+fn pieces_from_plan(sites: &[Site], plan: &Value) -> Result<Vec<Piece>> {
+    let by_key: BTreeMap<String, &Site> = sites.iter().map(|s| (s.key(), s)).collect();
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    let mut pieces = Vec::new();
+    for v in plan["pieces"].as_array().context("no `pieces`")? {
+        let id = v["id"].as_str().unwrap_or_default().trim().to_string();
+        if id.is_empty() || pieces.iter().any(|p: &Piece| p.id == id) {
+            bail!("piece id {id:?} is empty or used twice");
+        }
+        let strings = |k: &str| -> Vec<String> {
+            v[k].as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut piece_sites = Vec::new();
+        for key in strings("sites") {
+            let site = by_key
+                .get(&key)
+                .with_context(|| format!("piece {id}: {key} isn't one of the sites"))?;
+            if let Some(other) = seen.insert(key.clone(), id.clone()) {
+                bail!("{key} is in pieces {other} and {id}");
+            }
+            piece_sites.push((*site).clone());
+        }
+        let mut files: BTreeSet<String> = strings("files").into_iter().collect();
+        files.extend(piece_sites.iter().map(|s| s.file.clone()));
+        let files: Vec<String> = files.into_iter().collect();
+        let crates: BTreeSet<String> = files.iter().map(|f| crate_of(f)).collect();
+        let notes = v["notes"]
+            .as_str()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+        pieces.push(Piece {
+            id,
+            krate: crates.into_iter().collect::<Vec<_>>().join("+"),
+            files,
+            sites: piece_sites,
+            notes,
+            after: strings("after"),
+        });
+    }
+    let missing: Vec<String> = by_key
+        .keys()
+        .filter(|k| !seen.contains_key(*k))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        bail!("sites in no piece: {}", missing.join(", "));
+    }
+    let ids: BTreeSet<&String> = pieces.iter().map(|p| &p.id).collect();
+    for p in &pieces {
+        if let Some(a) = p.after.iter().find(|a| !ids.contains(a) || **a == p.id) {
+            bail!("piece {} starts after {a}, which isn't another piece", p.id);
+        }
+    }
+    // No cycle: take pieces whose `after` are all taken until none is left.
+    let mut taken: BTreeSet<&String> = BTreeSet::new();
+    while taken.len() < pieces.len() {
+        let before = taken.len();
+        for p in &pieces {
+            if !taken.contains(&p.id) && p.after.iter().all(|a| taken.contains(a)) {
+                taken.insert(&p.id);
+            }
+        }
+        if taken.len() == before {
+            bail!("the pieces' `after` lists form a cycle");
+        }
+    }
+    Ok(pieces)
+}
+
+/// Grade a checkout from outside the driver (a Claude Code arm's clone)
+/// against the base: the same checker, one piece a file, and the whole
+/// change in scope of every site's file. With `record`, the result is this
+/// arm's rows; otherwise it's only printed.
+pub fn grade(plan: &Plan, arm_name: &str, dir: &Path, record: bool) -> Result<()> {
+    let dirs = Dirs::new(plan);
+    let prepared = load_prepared(&dirs)?;
+    let sites = load_sites(&dirs)?;
+    let mut by_file: BTreeMap<String, Vec<Site>> = BTreeMap::new();
+    for s in &sites {
+        by_file.entry(s.file.clone()).or_default().push(s.clone());
+    }
+    let pieces: Vec<Piece> = by_file
+        .into_iter()
+        .enumerate()
+        .map(|(i, (file, sites))| {
+            let mut p = piece(&crate_of(&file), vec![(file, sites)]);
+            p.id = format!("f{:02}", i + 1);
+            p
+        })
+        .collect();
+    let target = dir.join("target");
+    if !target.exists() {
+        project::seed_target(&dirs.seed(), &target)?;
+    }
+    let out = dirs.arm(arm_name);
+    std::fs::create_dir_all(&out)?;
+    let refs: Vec<&Piece> = pieces.iter().collect();
+    let checks = check(
+        plan,
+        dir,
+        &refs,
+        &out.join("grade.log"),
+        &prepared.base_sha,
+        &sites,
+    )?;
+    let changed = changed_files(dir, &prepared.base_sha)?;
+    let files: Vec<String> = pieces.iter().flat_map(|p| p.files.clone()).collect();
+    let outside = out_of_scope(&changed, &files, dir, &prepared.base_sha)?;
+    let mut rows = Vec::new();
+    for p in &pieces {
+        let mut check = checks.get(&p.id).cloned().unwrap_or_default();
+        if !outside.is_empty() && check.pass {
+            check.pass = false;
+            check.failed = Some("scope".into());
+            check.detail = Some(outside.join(", "));
+        }
+        rows.push(Row {
+            arm: arm_name.to_string(),
+            model: "claude-code".into(),
+            piece: p.id.clone(),
+            krate: p.krate.clone(),
+            files: p.files.clone(),
+            sites: p.sites.len(),
+            session: None,
+            check: Some(check),
+            commit: None,
+            skipped: None,
+            rechecked: None,
+            after_applied: Vec::new(),
+        });
+    }
+    for r in &rows {
+        println!("{}", brief(r));
+    }
+    let expects: usize = rows
+        .iter()
+        .filter_map(|r| r.check.as_ref())
+        .map(|c| c.expect_attrs)
+        .sum();
+    println!(
+        "{arm_name}: {} of {} files pass; {expects} expects{}; out of scope: {}",
+        rows.iter()
+            .filter(|r| r.check.as_ref().is_some_and(|c| c.pass))
+            .count(),
+        rows.len(),
+        plan.expect_budget
+            .map(|b| format!(" (budget {b})"))
+            .unwrap_or_default(),
+        if outside.is_empty() {
+            "none".to_string()
+        } else {
+            outside.join(", ")
+        }
+    );
+    if record {
+        let mut text = String::new();
+        for r in &rows {
+            text.push_str(&serde_json::to_string(r)?);
+            text.push('\n');
+        }
+        std::fs::write(dirs.results(arm_name), text)?;
+        report(plan)?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- running koda
@@ -479,6 +1046,8 @@ struct Session {
     turn_status: Option<String>,
     error: Option<String>,
     session_id: Option<String>,
+    /// The session's last reply (`exec/summary`'s `response`).
+    response: Option<String>,
 }
 
 struct Launch<'a> {
@@ -497,6 +1066,10 @@ struct Launch<'a> {
     resume: Option<String>,
     /// The stem of this turn's files in `out`: `transcript`, `transcript-2`.
     stem: String,
+    /// Koda's trust mode: `auto` for workers, `plan` for the planner.
+    mode: &'static str,
+    /// `--output-schema`: the JSON Schema the last reply must match.
+    output_schema: Option<PathBuf>,
 }
 
 /// Run one `koda exec --json`, stopping it at its dollar or time limit or
@@ -510,7 +1083,7 @@ fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
     if let Some(id) = &l.resume {
         cmd.args(["resume", id]);
     }
-    cmd.args(["--json", "--mode", "auto", "--provider", &l.arm.provider])
+    cmd.args(["--json", "--mode", l.mode, "--provider", &l.arm.provider])
         .args(["--model", &l.arm.model])
         .arg("--project-root")
         .arg(l.project)
@@ -523,6 +1096,9 @@ fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
     }
     if let Some(budget) = l.turn_token_budget {
         cmd.args(["-c", &format!("turn_token_budget={budget}")]);
+    }
+    if let Some(schema) = &l.output_schema {
+        cmd.arg("--output-schema").arg(schema);
     }
     cmd.arg("-")
         .current_dir(l.project)
@@ -657,6 +1233,9 @@ fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
             .as_ref()
             .and_then(|s| s["sessionId"].as_str().map(str::to_string))
             .or(started),
+        response: summary
+            .as_ref()
+            .and_then(|s| s["response"].as_str().map(str::to_string)),
     })
 }
 
@@ -666,13 +1245,13 @@ fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<Session> {
 pub struct Check {
     pub pass: bool,
     /// The first step that failed: `scope`, `no_change`, `fmt`, `lint`,
-    /// `clippy`, `attributes`, `tests`.
+    /// `clippy`, `tests`, `new_hits`, `attributes`, `signatures`.
     pub failed: Option<String>,
     pub detail: Option<String>,
     pub changed: Vec<String>,
     pub out_of_scope: Vec<String>,
     pub sites_left: usize,
-    /// Sites still slicing, under an `expect` (found with `--force-warn`).
+    /// Sites still over the lint, under an `expect` (found with `--force-warn`).
     pub sites_expected: usize,
     pub sites_fixed: usize,
     pub expect_attrs: usize,
@@ -681,30 +1260,57 @@ pub struct Check {
     /// as well (koda-sandbox's socket tests at a long checkout path).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baseline_failures: Vec<String>,
+    /// Hits of the lint outside the piece's files that the base doesn't
+    /// have: a helper over the limit, or a neighbour pushed over it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_hits: Vec<String>,
+    /// Tests that failed in the crate's run but passed when run again
+    /// alone in the same checkout: not counted, and listed for a look. A
+    /// koda-cli plan-mode test did this under the checker's load.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flaky: Vec<String>,
+    /// Functions and `pub` items whose signature changed, and new `pub`
+    /// items ([`crate::signatures`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signatures: Vec<String>,
+    /// False when a crate of the piece doesn't compile: clippy then
+    /// reports nothing, so no site counts as fixed and all count as left.
+    #[serde(default = "yes")]
+    pub compiles: bool,
 }
 
-/// The checker for `pieces` in the checkout `wt`, whose diff against the
-/// base is the work. One piece for a worker; every piece for the control,
-/// whose crate-level steps then run once per crate.
-fn check(plan: &Plan, wt: &Path, pieces: &[&Piece], log: &Path) -> Result<BTreeMap<String, Check>> {
+/// The checker for `pieces` in the checkout `wt`, whose diff against
+/// `against` is the work: `HEAD` for a worker (its checkout starts there),
+/// the base commit for a checkout graded from outside. One piece for a
+/// worker; every piece for a control or a graded arm, whose crate-level
+/// steps then run once per crate. `base_sites` are the lint's sites on the
+/// base, for the new-hits step.
+fn check(
+    plan: &Plan,
+    wt: &Path,
+    pieces: &[&Piece],
+    log: &Path,
+    against: &str,
+    base_sites: &[Site],
+) -> Result<BTreeMap<String, Check>> {
     let start = Instant::now();
     let target = wt.join("target");
     let mut log = File::create(log)?;
     let lint_flag = format!("clippy::{}", plan.lint);
-    let changed = changed_files(wt)?;
+    let changed = changed_files(wt, against)?;
     let mut out: BTreeMap<String, Check> = BTreeMap::new();
-    let all_files: BTreeSet<&String> = pieces.iter().flat_map(|p| &p.files).collect();
-    let out_of_scope: Vec<String> = changed
-        .iter()
-        .filter(|f| !all_files.contains(f))
-        .cloned()
-        .collect();
+    let all_files: BTreeSet<String> = pieces.iter().flat_map(|p| p.files.clone()).collect();
+    let all_files: Vec<String> = all_files.into_iter().collect();
+    let out_of_scope = out_of_scope(&changed, &all_files, wt, against)?;
     let _ = cargo(wt, &target, &["build", "-p", "koda-sandbox", "--bins"]);
     let fmt = cargo(wt, &target, &["fmt", "--all", "--", "--check"])?;
-    let crates: BTreeSet<&String> = pieces.iter().map(|p| &p.krate).collect();
+    let crates: BTreeSet<String> = pieces.iter().flat_map(|p| p.crates()).collect();
     let mut crate_steps: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
-    let mut lint_hits: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut left_sites: Vec<Site> = Vec::new();
+    let mut still_sites: Vec<Site> = Vec::new();
     let mut ignored: Vec<String> = Vec::new();
+    let mut flaky: Vec<String> = Vec::new();
+    let mut uncompiled: BTreeSet<String> = BTreeSet::new();
     for k in &crates {
         let lint = cargo(
             wt,
@@ -736,15 +1342,23 @@ fn check(plan: &Plan, wt: &Path, pieces: &[&Piece], log: &Path) -> Result<BTreeM
                 &lint_flag,
             ],
         )?;
-        let left = lint_sites(&String::from_utf8_lossy(&lint.stdout), &lint_flag);
-        let still = lint_sites(&String::from_utf8_lossy(&forced.stdout), &lint_flag);
-        for p in pieces.iter().filter(|p| &p.krate == *k) {
-            let n_left = left.iter().filter(|s| p.files.contains(&s.file)).count();
-            let n_still = still.iter().filter(|s| p.files.contains(&s.file)).count();
-            lint_hits.insert(p.id.clone(), (n_left, n_still));
-        }
+        // Cargo replays a workspace dependency's warnings when it checks a
+        // crate that uses it: keep each crate's own files only, or a
+        // koda-core hit is counted once for every crate above it.
+        let own = |s: &Site| crate_of(&s.file) == **k;
+        left_sites.extend(
+            lint_sites(&String::from_utf8_lossy(&lint.stdout), &lint_flag)
+                .into_iter()
+                .filter(own),
+        );
+        still_sites.extend(
+            lint_sites(&String::from_utf8_lossy(&forced.stdout), &lint_flag)
+                .into_iter()
+                .filter(own),
+        );
         let mut fail = None;
         if !lint.status.success() {
+            uncompiled.insert(k.to_string());
             fail = Some(("lint".to_string(), tail_err(&lint)));
         }
         let clippy = cargo(
@@ -770,7 +1384,12 @@ fn check(plan: &Plan, wt: &Path, pieces: &[&Piece], log: &Path) -> Result<BTreeM
             if !tests.status.success() {
                 let failed = failing_test_names(&tests);
                 let known = baseline_failures(plan, k)?;
-                let new: Vec<&String> = failed.iter().filter(|t| !known.contains(*t)).collect();
+                let mut new: Vec<&String> = failed.iter().filter(|t| !known.contains(*t)).collect();
+                if !new.is_empty() {
+                    let passed_alone = rerun_alone(wt, &target, k, &new)?;
+                    flaky.extend(passed_alone.iter().cloned());
+                    new.retain(|t| !passed_alone.contains(*t));
+                }
                 if failed.is_empty() || !new.is_empty() {
                     let detail = if new.is_empty() {
                         failing_tests(&tests)
@@ -791,18 +1410,50 @@ fn check(plan: &Plan, wt: &Path, pieces: &[&Piece], log: &Path) -> Result<BTreeM
             fail.map_or((None, None), |(a, b)| (Some(a), Some(b))),
         );
     }
+    let new_hits = new_hits(&left_sites, base_sites, &all_files, &crates);
     for p in pieces {
         let mine: Vec<String> = changed
             .iter()
-            .filter(|f| p.files.contains(f))
+            .filter(|f| admitted(f, &p.files, wt, against).unwrap_or(false))
             .cloned()
             .collect();
-        let (left, still) = lint_hits
-            .get(&p.id)
-            .copied()
-            .unwrap_or((p.sites.len(), p.sites.len()));
-        let attrs = added_attributes(wt, &p.files, &plan.lint)?;
+        let left = left_sites
+            .iter()
+            .filter(|s| p.files.contains(&s.file))
+            .count();
+        let still = still_sites
+            .iter()
+            .filter(|s| p.files.contains(&s.file))
+            .count();
+        let (owned, others): (Vec<String>, Vec<String>) = mine
+            .iter()
+            .cloned()
+            .partition(|f| plan.owned_copies.contains_key(f));
+        let attrs = added_attributes(wt, &others, &plan.lint, against)?;
+        let owned_attrs = added_attributes(wt, &owned, &plan.lint, against)?;
+        let attrs = Attrs {
+            expects: attrs.expects,
+            problem: attrs.problem.or(owned_attrs.problem),
+        };
+        let signatures = signature_problems(wt, &mine, p, against)?;
+        let piece_crate_fail = p.crates().iter().find_map(|k| {
+            crate_steps
+                .get(k)
+                .and_then(|(s, d)| s.clone().map(|s| (s, d.clone())))
+        });
+        let mine_new: Vec<String> = new_hits
+            .iter()
+            .filter(|h| p.crates().contains(&crate_of(h)))
+            .cloned()
+            .collect();
+        let compiles = !p.crates().iter().any(|k| uncompiled.contains(k));
+        let (left, still) = if compiles {
+            (left, still)
+        } else {
+            (p.sites.len(), p.sites.len())
+        };
         let mut c = Check {
+            compiles,
             changed: mine.clone(),
             out_of_scope: if pieces.len() == 1 {
                 out_of_scope.clone()
@@ -814,6 +1465,9 @@ fn check(plan: &Plan, wt: &Path, pieces: &[&Piece], log: &Path) -> Result<BTreeM
             sites_fixed: p.sites.len().saturating_sub(still),
             expect_attrs: attrs.expects,
             baseline_failures: ignored.clone(),
+            new_hits: mine_new.clone(),
+            flaky: flaky.clone(),
+            signatures: signatures.clone(),
             ..Check::default()
         };
         let (step, detail) = if !c.out_of_scope.is_empty() {
@@ -822,12 +1476,16 @@ fn check(plan: &Plan, wt: &Path, pieces: &[&Piece], log: &Path) -> Result<BTreeM
             (Some("no_change"), None)
         } else if !fmt.status.success() {
             (Some("fmt"), Some(tail_err(&fmt)))
-        } else if let (Some(s), d) = &crate_steps[&p.krate] {
+        } else if let Some((s, d)) = &piece_crate_fail {
             (Some(s.as_str()), d.clone())
         } else if left > 0 {
             (Some("lint"), Some(format!("{left} sites left")))
+        } else if !mine_new.is_empty() {
+            (Some("new_hits"), Some(mine_new.join(", ")))
         } else if let Some(bad) = attrs.problem {
             (Some("attributes"), Some(bad))
+        } else if !signatures.is_empty() {
+            (Some("signatures"), Some(signatures.join("; ")))
         } else {
             (None, None)
         };
@@ -840,21 +1498,173 @@ fn check(plan: &Plan, wt: &Path, pieces: &[&Piece], log: &Path) -> Result<BTreeM
     Ok(out)
 }
 
+/// Hits of the lint in `crates`, outside `files`, beyond the base's count
+/// for their file: `file:line fn`.
+fn new_hits(
+    after: &[Site],
+    base: &[Site],
+    files: &[String],
+    crates: &BTreeSet<String>,
+) -> Vec<String> {
+    let count = |sites: &[Site]| {
+        let mut m: BTreeMap<String, usize> = BTreeMap::new();
+        for s in sites
+            .iter()
+            .filter(|s| crates.contains(&crate_of(&s.file)) && !files.contains(&s.file))
+        {
+            *m.entry(s.file.clone()).or_default() += 1;
+        }
+        m
+    };
+    let (now, was) = (count(after), count(base));
+    let mut out = Vec::new();
+    for (file, n) in now {
+        if n > was.get(&file).copied().unwrap_or(0) {
+            for s in after.iter().filter(|s| s.file == file) {
+                if !base
+                    .iter()
+                    .any(|b| b.file == s.file && b.function == s.function && b.function.is_some())
+                {
+                    out.push(format!(
+                        "{} {}",
+                        s.key(),
+                        s.function.clone().unwrap_or_default()
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a piece whose files are `files` may have changed `f`: one of
+/// its files; a new `.rs` file beside one of them or in the folder named
+/// after one (`a/src/x.rs` → `a/src/x/`); or that folder's `lib.rs`,
+/// `main.rs` or `mod.rs` when the change there is only `mod` lines.
+fn admitted(f: &str, files: &[String], wt: &Path, against: &str) -> Result<bool> {
+    if files.iter().any(|x| x == f) {
+        return Ok(true);
+    }
+    if !f.ends_with(".rs") {
+        return Ok(false);
+    }
+    let parent = Path::new(f).parent().unwrap_or(Path::new(""));
+    let near = files.iter().any(|x| {
+        let x = Path::new(x);
+        x.parent() == Some(parent) || x.with_extension("") == parent
+    });
+    if !near {
+        return Ok(false);
+    }
+    if !exists_at(wt, against, f) {
+        return Ok(true);
+    }
+    let name = Path::new(f)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if !matches!(name, "lib.rs" | "main.rs" | "mod.rs") {
+        return Ok(false);
+    }
+    let diff = git_out(wt, &["diff", "-U0", against, "--", f])?;
+    Ok(diff
+        .lines()
+        .filter(|l| {
+            (l.starts_with('+') || l.starts_with('-'))
+                && !l.starts_with("+++")
+                && !l.starts_with("---")
+        })
+        .all(|l| is_mod_line(&l[1..])))
+}
+
+fn is_mod_line(l: &str) -> bool {
+    let l = l.trim();
+    if l.is_empty() {
+        return true;
+    }
+    let l = l
+        .strip_prefix("pub(crate) ")
+        .or_else(|| l.strip_prefix("pub(super) "))
+        .unwrap_or(l);
+    l.strip_prefix("mod ")
+        .and_then(|r| r.strip_suffix(';'))
+        .is_some_and(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_'))
+}
+
+fn exists_at(wt: &Path, rev: &str, f: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(wt)
+        .args(["cat-file", "-e", &format!("{rev}:{f}")])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// The changed files no piece of `files` admits.
+fn out_of_scope(
+    changed: &[String],
+    files: &[String],
+    wt: &Path,
+    against: &str,
+) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for f in changed {
+        if !admitted(f, files, wt, against)? {
+            out.push(f.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// The signature step over the piece's changed `.rs` files.
+fn signature_problems(
+    wt: &Path,
+    changed: &[String],
+    p: &Piece,
+    against: &str,
+) -> Result<Vec<String>> {
+    let functions = p.functions();
+    let mut out = Vec::new();
+    for f in changed.iter().filter(|f| f.ends_with(".rs")) {
+        let Ok(after) = std::fs::read_to_string(wt.join(f)) else {
+            out.push(format!("{f}: removed"));
+            continue;
+        };
+        let before = if exists_at(wt, against, f) {
+            Some(git_out(wt, &["show", &format!("{against}:{f}")])?)
+        } else {
+            None
+        };
+        match crate::signatures::problems(before.as_deref(), &after, &functions) {
+            Ok(found) => out.extend(found.into_iter().map(|w| format!("{f}: {w}"))),
+            Err(e) => out.push(format!("{f}: {e:#}")),
+        }
+    }
+    Ok(out)
+}
+
 struct Attrs {
     expects: usize,
     problem: Option<String>,
 }
 
-/// The lint attributes the diff adds to `files`: each must be an `expect`
-/// with a `reason`, and none at module or crate level.
-fn added_attributes(wt: &Path, files: &[String], lint: &str) -> Result<Attrs> {
-    let mut args = vec!["diff", "-U0", "HEAD", "--"];
-    args.extend(files.iter().map(String::as_str));
-    let diff = git_out(wt, &args)?;
-    let added: Vec<&str> = diff
-        .lines()
-        .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
-        .collect();
+/// The lint attributes the change adds to `files`: each must be an
+/// `expect` with a `reason`, and none at module or crate level. A file new
+/// since `against` counts whole.
+fn added_attributes(wt: &Path, files: &[String], lint: &str, against: &str) -> Result<Attrs> {
+    let mut added: Vec<String> = Vec::new();
+    for f in files {
+        if exists_at(wt, against, f) {
+            let diff = git_out(wt, &["diff", "-U0", against, "--", f])?;
+            added.extend(
+                diff.lines()
+                    .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
+                    .map(str::to_string),
+            );
+        } else if let Ok(text) = std::fs::read_to_string(wt.join(f)) {
+            added.extend(text.lines().map(|l| format!("+{l}")));
+        }
+    }
     let needle = format!("clippy::{lint}");
     let mut expects = 0;
     let mut problem = None;
@@ -880,19 +1690,19 @@ fn added_attributes(wt: &Path, files: &[String], lint: &str) -> Result<Attrs> {
     Ok(Attrs { expects, problem })
 }
 
-fn changed_files(wt: &Path) -> Result<Vec<String>> {
-    let out = git_out(wt, &["status", "--porcelain", "--untracked-files=all"])?;
+/// The files changed since `against`, tracked or new; not `target/` and
+/// not a Claude Code worktree's `.claude/`.
+fn changed_files(wt: &Path, against: &str) -> Result<Vec<String>> {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for l in git_out(wt, &["diff", "--name-only", against])?.lines() {
+        out.insert(l.trim().to_string());
+    }
+    for l in git_out(wt, &["ls-files", "--others", "--exclude-standard"])?.lines() {
+        out.insert(l.trim().to_string());
+    }
     Ok(out
-        .lines()
-        .filter_map(|l| l.get(3..))
-        .map(|p| {
-            p.rsplit(" -> ")
-                .next()
-                .unwrap_or(p)
-                .trim_matches('"')
-                .to_string()
-        })
-        .filter(|p| !p.starts_with("target/"))
+        .into_iter()
+        .filter(|p| !p.is_empty() && !p.starts_with("target/") && !p.starts_with(".claude/"))
         .collect())
 }
 
@@ -945,6 +1755,30 @@ fn baseline_failures(plan: &Plan, krate: &str) -> Result<BTreeSet<String>> {
     Ok(failed)
 }
 
+/// Run `tests` (as `failing_test_names` gives them) once more, alone, in
+/// `wt`; returns the ones that pass.
+fn rerun_alone(
+    wt: &Path,
+    target: &Path,
+    krate: &str,
+    tests: &[&String],
+) -> Result<BTreeSet<String>> {
+    let mut passed = BTreeSet::new();
+    for t in tests {
+        let name = t.split_once(' ').map_or(t.as_str(), |(_, n)| n);
+        let out = cargo(
+            wt,
+            target,
+            &["nextest", "run", "-p", krate, "--", "--exact", name],
+        )?;
+        let err = String::from_utf8_lossy(&out.stderr);
+        if out.status.success() && err.contains("1 passed") {
+            passed.insert((*t).clone());
+        }
+    }
+    Ok(passed)
+}
+
 fn failing_tests(out: &std::process::Output) -> String {
     let err = String::from_utf8_lossy(&out.stderr);
     let fails: Vec<&str> = err
@@ -979,6 +1813,10 @@ pub struct Row {
     /// what that result was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rechecked: Option<String>,
+    /// The commits of the pieces this one started after, applied to its
+    /// checkout first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_applied: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -1017,11 +1855,24 @@ fn read_rows(path: &Path) -> Result<Vec<Row>> {
         .collect()
 }
 
+fn load_sites(dirs: &Dirs) -> Result<Vec<Site>> {
+    let text = std::fs::read_to_string(dirs.sites()).context("run `swarm prepare` first")?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+fn load_prepared(dirs: &Dirs) -> Result<Prepared> {
+    Ok(serde_json::from_str(
+        &std::fs::read_to_string(dirs.prepared()).context("run `swarm prepare` first")?,
+    )?)
+}
+
 fn load_state(dirs: &Dirs) -> Result<(Prepared, Vec<Piece>)> {
     let prepared: Prepared = serde_json::from_str(
         &std::fs::read_to_string(dirs.prepared()).context("run `swarm prepare` first")?,
     )?;
-    let pieces: Vec<Piece> = serde_json::from_str(&std::fs::read_to_string(dirs.pieces())?)?;
+    let pieces: Vec<Piece> = serde_json::from_str(
+        &std::fs::read_to_string(dirs.pieces()).context("no pieces yet: run `swarm plan`")?,
+    )?;
     Ok((prepared, pieces))
 }
 
@@ -1035,8 +1886,9 @@ fn keystore_keys(keystore: &Path) -> Result<BTreeMap<String, String>> {
     Ok(keys)
 }
 
-/// A fresh worktree at the base with a clone of the seed target.
-fn checkout(koda_repo: &Path, dirs: &Dirs, sha: &str, wt: &Path) -> Result<()> {
+/// A fresh worktree at the base with a clone of the seed target, and the
+/// commits of the pieces it starts after applied in order.
+fn checkout(koda_repo: &Path, dirs: &Dirs, sha: &str, wt: &Path, after: &[String]) -> Result<()> {
     if wt.exists() {
         let _ = git(koda_repo, &["worktree", "remove", "--force"], Some(wt), &[]);
         let _ = std::fs::remove_dir_all(wt);
@@ -1047,6 +1899,12 @@ fn checkout(koda_repo: &Path, dirs: &Dirs, sha: &str, wt: &Path) -> Result<()> {
         Some(wt),
         &[sha],
     )?;
+    for commit in after {
+        if let Err(e) = git_out(wt, &["cherry-pick", "--allow-empty", commit]) {
+            let _ = git_out(wt, &["cherry-pick", "--abort"]);
+            bail!("a piece it starts after doesn't apply ({commit}): {e:#}");
+        }
+    }
     project::seed_target(&dirs.seed(), &wt.join("target"))
 }
 
@@ -1095,7 +1953,25 @@ pub fn run_arm(
     } else {
         keystore_keys(keystore)?
     };
-    let queue = Mutex::new(queue.into_iter().collect::<std::collections::VecDeque<_>>());
+    // Pieces that are finished, with their passing commit: this arm's
+    // earlier rows, and for a rerun the other arm's passes.
+    let mut done_commits: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for r in read_rows(&dirs.results(arm_name))? {
+        if r.session.is_some() || r.skipped.is_some() {
+            done_commits.insert(r.piece, r.commit);
+        }
+    }
+    if let Some(of) = &arm.rerun_failed_of {
+        for r in read_rows(&dirs.results(of))? {
+            if r.commit.is_some() {
+                done_commits.insert(r.piece, r.commit);
+            }
+        }
+    }
+    let all_sites: usize = load_state(&dirs)?.1.iter().map(|p| p.sites.len()).sum();
+    let queue = Mutex::new(queue);
+    let finished = Mutex::new(done_commits);
+    let running: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let spent = Mutex::new(0.0f64);
     let halt = AtomicBool::new(false);
     let rows = Mutex::new(File::options().create(true).append(true).open({
@@ -1106,9 +1982,35 @@ pub fn run_arm(
         for _ in 0..arm.workers.max(1) {
             s.spawn(|| -> Result<()> {
                 loop {
-                    let Some(p) = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
-                    else {
-                        return Ok(());
+                    // The first piece whose `after` pieces are done, or won't
+                    // run in this invocation.
+                    let next = {
+                        let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                        if q.is_empty() {
+                            return Ok(());
+                        }
+                        let fin = finished.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut run = running.lock().unwrap_or_else(|e| e.into_inner());
+                        let queued: BTreeSet<String> = q.iter().map(|p| p.id.clone()).collect();
+                        let ready = q.iter().position(|p| {
+                            p.after.iter().all(|a| {
+                                fin.contains_key(a) || (!queued.contains(a) && !run.contains(a))
+                            })
+                        });
+                        ready.map(|i| {
+                            let p = q.remove(i);
+                            run.insert(p.id.clone());
+                            let deps: Vec<String> = p
+                                .after
+                                .iter()
+                                .filter_map(|a| fin.get(a).cloned().flatten())
+                                .collect();
+                            (p, deps)
+                        })
+                    };
+                    let Some((p, deps)) = next else {
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
                     };
                     let mut row = Row {
                         arm: arm_name.to_string(),
@@ -1122,6 +2024,7 @@ pub fn run_arm(
                         commit: None,
                         skipped: None,
                         rechecked: None,
+                        after_applied: deps.clone(),
                     };
                     if *spent.lock().unwrap_or_else(|e| e.into_inner()) >= arm.total_usd {
                         halt.store(true, Ordering::SeqCst);
@@ -1129,7 +2032,7 @@ pub fn run_arm(
                     } else {
                         let result = one_piece(
                             plan, arm, &dirs, &prepared, koda_repo, &keys, &p, arm_name, &halt,
-                            &spent,
+                            &spent, &deps, all_sites,
                         );
                         match result {
                             Ok((session, check, commit)) => {
@@ -1143,6 +2046,14 @@ pub fn run_arm(
                             halt.store(true, Ordering::SeqCst);
                         }
                     }
+                    finished
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(p.id.clone(), row.commit.clone());
+                    running
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&p.id);
                     let line = serde_json::to_string(&row)?;
                     eprintln!("{}", brief(&row));
                     writeln!(rows.lock().unwrap_or_else(|e| e.into_inner()), "{line}")?;
@@ -1169,11 +2080,13 @@ fn one_piece(
     arm_name: &str,
     halt: &AtomicBool,
     spent: &Mutex<f64>,
+    after: &[String],
+    all_sites: usize,
 ) -> Result<(Session, Check, Option<String>)> {
     let here = dirs.arm(arm_name).join(&p.id);
-    let wt = here.join("wt");
+    let wt = dirs.checkout(arm_name, &p.id);
     std::fs::create_dir_all(&here)?;
-    checkout(koda_repo, dirs, &prepared.base_sha, &wt)?;
+    checkout(koda_repo, dirs, &prepared.base_sha, &wt, after)?;
     let config = here.join("config");
     let _ = std::fs::remove_dir_all(&config);
     let session = exec(
@@ -1185,30 +2098,48 @@ fn one_piece(
             project: &wt,
             config: &config,
             out: &here,
-            prompt: worker_prompt(plan, p),
+            prompt: worker_prompt(plan, p, all_sites),
             usd_limit: arm.piece_usd,
             minutes: arm.piece_minutes,
             turn_token_budget: arm.turn_token_budget,
             resume: None,
             stem: "transcript".into(),
+            mode: "auto",
+            output_schema: None,
         },
         halt,
         spent,
     )?;
-    let mut checks = check(plan, &wt, &[p], &here.join("check.log"))?;
+    let base_sites = load_sites(dirs)?;
+    let mut checks = check(
+        plan,
+        &wt,
+        &[p],
+        &here.join("check.log"),
+        "HEAD",
+        &base_sites,
+    )?;
     let check = checks.remove(&p.id).unwrap_or_default();
     let commit = if check.pass {
-        Some(commit_piece(plan, &wt, p, &arm.model, arm_name)?)
+        Some(commit_piece(plan, &wt, p, &check, &arm.model, arm_name)?)
     } else {
         None
     };
     Ok((session, check, commit))
 }
 
-/// Commit a passing piece in its checkout; returns the commit.
-fn commit_piece(plan: &Plan, wt: &Path, p: &Piece, model: &str, arm: &str) -> Result<String> {
-    let mut add = vec!["add", "--"];
-    add.extend(p.files.iter().map(String::as_str));
+/// Commit a passing piece in its checkout: the files the checker found it
+/// changed, new module files included. Returns the commit.
+fn commit_piece(
+    plan: &Plan,
+    wt: &Path,
+    p: &Piece,
+    check: &Check,
+    model: &str,
+    arm: &str,
+) -> Result<String> {
+    let mut add = vec!["add", "-A", "--"];
+    add.extend(check.changed.iter().map(String::as_str));
     git_out(wt, &add)?;
     let msg = format!(
         "{lint}: {files}\n\n{n} sites; fixed by koda on {model} ({arm}, piece {id}).",
@@ -1254,9 +2185,9 @@ fn run_control(plan: &Plan, arm_name: &str, koda_repo: &Path, keystore: &Path) -
         keystore_keys(keystore)?
     };
     let here = dirs.arm(arm_name).join("session");
-    let wt = here.join("wt");
+    let wt = dirs.checkout(arm_name, "session");
     std::fs::create_dir_all(&here)?;
-    checkout(koda_repo, &dirs, &prepared.base_sha, &wt)?;
+    checkout(koda_repo, &dirs, &prepared.base_sha, &wt, &[])?;
     let config = here.join("config");
     let _ = std::fs::remove_dir_all(&config);
     let spent = Mutex::new(0.0);
@@ -1304,6 +2235,8 @@ fn run_control(plan: &Plan, arm_name: &str, koda_repo: &Path, keystore: &Path) -
                 } else {
                     format!("transcript-{turn}")
                 },
+                mode: "auto",
+                output_schema: None,
             },
             &AtomicBool::new(false),
             &spent,
@@ -1339,13 +2272,18 @@ fn run_control(plan: &Plan, arm_name: &str, koda_repo: &Path, keystore: &Path) -
         serde_json::to_string_pretty(&turns)?,
     )?;
     let refs: Vec<&Piece> = pieces.iter().collect();
-    let checks = check(plan, &wt, &refs, &here.join("check.log"))?;
-    let changed = changed_files(&wt)?;
-    let in_pieces: BTreeSet<&String> = pieces.iter().flat_map(|p| &p.files).collect();
-    let outside: Vec<String> = changed
-        .into_iter()
-        .filter(|f| !in_pieces.contains(f))
-        .collect();
+    let base_sites = load_sites(&dirs)?;
+    let checks = check(
+        plan,
+        &wt,
+        &refs,
+        &here.join("check.log"),
+        "HEAD",
+        &base_sites,
+    )?;
+    let changed = changed_files(&wt, "HEAD")?;
+    let in_pieces: Vec<String> = pieces.iter().flat_map(|p| p.files.clone()).collect();
+    let outside = out_of_scope(&changed, &in_pieces, &wt, "HEAD")?;
     std::fs::create_dir_all(dirs.arm(arm_name))?;
     let mut rows = File::create(dirs.results(arm_name))?;
     for (i, p) in pieces.iter().enumerate() {
@@ -1368,6 +2306,7 @@ fn run_control(plan: &Plan, arm_name: &str, koda_repo: &Path, keystore: &Path) -
             commit: None,
             skipped: None,
             rechecked: None,
+            after_applied: Vec::new(),
         };
         eprintln!("{}", brief(&row));
         writeln!(rows, "{}", serde_json::to_string(&row)?)?;
@@ -1390,8 +2329,16 @@ pub fn recheck(plan: &Plan, arm: &str, piece: &str, record: bool) -> Result<()> 
         .find(|p| p.id == piece)
         .with_context(|| format!("no piece {piece}"))?;
     let here = dirs.arm(arm).join(piece);
-    let wt = here.join("wt");
-    let mut checks = check(plan, &wt, &[p], &here.join("recheck.log"))?;
+    let wt = dirs.checkout(arm, piece);
+    let base_sites = load_sites(&dirs)?;
+    let mut checks = check(
+        plan,
+        &wt,
+        &[p],
+        &here.join("recheck.log"),
+        "HEAD",
+        &base_sites,
+    )?;
     let check = checks.remove(piece).unwrap_or_default();
     println!("{}", serde_json::to_string_pretty(&check)?);
     if !record {
@@ -1403,7 +2350,7 @@ pub fn recheck(plan: &Plan, arm: &str, piece: &str, record: bool) -> Result<()> 
         .find(|r| r.piece == piece && r.session.is_some())
         .with_context(|| format!("arm {arm} has no row for {piece}"))?;
     if check.pass && row.commit.is_none() {
-        row.commit = Some(commit_piece(plan, &wt, p, &row.model, arm)?);
+        row.commit = Some(commit_piece(plan, &wt, p, &check, &row.model, arm)?);
     }
     row.rechecked = row.check.clone().map(|c| {
         format!(
@@ -1456,10 +2403,10 @@ fn lint_left(plan: &Plan, wt: &Path, pieces: &[Piece]) -> Result<usize> {
 
 pub fn merge(plan: &Plan, arms: &[String], branch: &str) -> Result<()> {
     let dirs = Dirs::new(plan);
-    let (prepared, _) = load_state(&dirs)?;
+    let (prepared, pieces) = load_state(&dirs)?;
     // A checkout of its own: the base checkout stays at the base, where
     // the checker's baseline runs.
-    let base = dirs.root.join("merge");
+    let base = dirs.work.join("merge");
     if !base.exists() {
         git(
             &dirs.base(),
@@ -1470,29 +2417,37 @@ pub fn merge(plan: &Plan, arms: &[String], branch: &str) -> Result<()> {
     }
     git_out(&base, &["switch", "-C", branch, &prepared.base_sha])?;
     let mut log = Vec::new();
-    let mut taken = BTreeSet::new();
+    // In the plan's order, so a piece lands after the pieces it started
+    // after; the first arm (in `arms` order) with a passing commit wins.
+    let mut rows_by_arm = Vec::new();
     for arm in arms {
-        for r in read_rows(&dirs.results(arm))? {
-            let Some(commit) = r.commit.as_deref() else {
-                continue;
-            };
-            if !taken.insert(r.piece.clone()) {
-                continue;
-            }
-            let ok = Command::new("git")
-                .arg("-C")
-                .arg(&base)
-                .args(["cherry-pick", "--allow-empty", commit])
-                .output()?;
-            if ok.status.success() {
-                log.push(json!({"piece": r.piece, "arm": arm, "commit": commit, "merged": true}));
-            } else {
-                let _ = git_out(&base, &["cherry-pick", "--abort"]);
-                log.push(
-                    json!({"piece": r.piece, "arm": arm, "commit": commit, "merged": false,
-                    "conflict": util::tail(&String::from_utf8_lossy(&ok.stderr), 6)}),
-                );
-            }
+        rows_by_arm.push((arm, read_rows(&dirs.results(arm))?));
+    }
+    for p in &pieces {
+        let found = rows_by_arm.iter().find_map(|(arm, rows)| {
+            rows.iter()
+                .find(|r| r.piece == p.id && r.commit.is_some())
+                .map(|r| (*arm, r.clone()))
+        });
+        let Some((arm, r)) = found else {
+            continue;
+        };
+        let Some(commit) = r.commit.as_deref() else {
+            continue;
+        };
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(&base)
+            .args(["cherry-pick", "--allow-empty", commit])
+            .output()?;
+        if ok.status.success() {
+            log.push(json!({"piece": r.piece, "arm": arm, "commit": commit, "merged": true}));
+        } else {
+            let _ = git_out(&base, &["cherry-pick", "--abort"]);
+            log.push(
+                json!({"piece": r.piece, "arm": arm, "commit": commit, "merged": false,
+                "conflict": util::tail(&String::from_utf8_lossy(&ok.stderr), 6)}),
+            );
         }
     }
     let path = dirs.root.join("merge.json");
@@ -1519,7 +2474,11 @@ fn brief(r: &Row) -> String {
         r.sites,
         match (c, &r.skipped) {
             (Some(c), _) if c.pass => "PASS".to_string(),
-            (Some(c), _) => format!("FAIL {}", c.failed.as_deref().unwrap_or("?")),
+            (Some(c), _) => format!(
+                "FAIL {}{}",
+                c.failed.as_deref().unwrap_or("?"),
+                if c.compiles { "" } else { " (doesn't compile)" }
+            ),
             (None, Some(why)) => format!("SKIP {why}"),
             _ => "-".into(),
         },
@@ -1584,9 +2543,24 @@ pub fn report(plan: &Plan) -> Result<()> {
             secs / 60,
         ));
     }
+    if let Some(budget) = plan.expect_budget {
+        md.push_str(&format!("\nExpect budget: {budget} an arm.\n"));
+        for name in plan.arms.keys().cloned().chain(graded_arms(&dirs, plan)) {
+            let n: usize = read_rows(&dirs.results(&name))?
+                .iter()
+                .filter_map(|r| r.check.as_ref())
+                .map(|c| c.expect_attrs)
+                .sum();
+            if n > budget {
+                md.push_str(&format!(
+                    "- **{name}: {n} expects, over the budget: fails `attributes`.**\n"
+                ));
+            }
+        }
+    }
     md.push_str("\n## Pieces\n\n```\n");
-    for name in plan.arms.keys() {
-        for r in read_rows(&dirs.results(name))? {
+    for name in plan.arms.keys().cloned().chain(graded_arms(&dirs, plan)) {
+        for r in read_rows(&dirs.results(&name))? {
             md.push_str(&brief(&r));
             md.push('\n');
         }
@@ -1597,6 +2571,22 @@ pub fn report(plan: &Plan) -> Result<()> {
     println!("{md}");
     eprintln!("written to {}", path.display());
     Ok(())
+}
+
+/// Arms graded from outside (`swarm grade --record`): folders with results
+/// that the run file doesn't name.
+fn graded_arms(dirs: &Dirs, plan: &Plan) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(&dirs.root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().join("results.jsonl").exists())
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .filter(|n| !plan.arms.contains_key(n))
+        .collect();
+    out.sort();
+    out
 }
 
 // ---------------------------------------------------------------- helpers
@@ -1645,6 +2635,10 @@ fn git_out(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1655,6 +2649,124 @@ mod tests {
             line,
             col: 1,
             text: String::new(),
+            function: None,
+            lines: None,
+        }
+    }
+
+    fn long_fn(file: &str, line: u64, name: &str) -> Site {
+        Site {
+            function: Some(name.into()),
+            lines: Some(150),
+            ..site(file, line)
+        }
+    }
+
+    #[test]
+    fn too_many_lines_sites_carry_the_function_and_its_length() {
+        let out = json!({"reason": "compiler-message", "message": {
+            "code": {"code": "clippy::too_many_lines"},
+            "message": "this function has too many lines (418/100)",
+            "spans": [{"is_primary": true, "file_name": "koda-cli/src/app.rs", "line_start": 605,
+                "column_start": 1, "text": [{"text": "pub async fn run(cli: Cli) -> Result<()> {"}]}]}})
+        .to_string();
+        let sites = lint_sites(&out, "clippy::too_many_lines");
+        assert_eq!(sites[0].function.as_deref(), Some("run"));
+        assert_eq!(sites[0].lines, Some(418));
+        assert_eq!(sites[0].key(), "koda-cli/src/app.rs:605");
+    }
+
+    #[test]
+    fn a_plan_is_checked_before_it_becomes_pieces() {
+        let sites = vec![
+            long_fn("a/src/x.rs", 10, "one"),
+            long_fn("a/src/x.rs", 90, "two"),
+            long_fn("b/src/y.rs", 5, "three"),
+        ];
+        let good = json!({"rationale": "r", "pieces": [
+            {"id": "x", "sites": ["a/src/x.rs:10", "a/src/x.rs:90"], "files": [], "notes": "share helpers", "after": []},
+            {"id": "y", "sites": ["b/src/y.rs:5"], "files": ["b/src/z.rs"], "notes": "", "after": ["x"]}]});
+        let pieces = pieces_from_plan(&sites, &good).unwrap();
+        assert_eq!(pieces[0].files, vec!["a/src/x.rs".to_string()]);
+        assert_eq!(
+            pieces[0].functions(),
+            vec!["one".to_string(), "two".to_string()]
+        );
+        assert_eq!(
+            pieces[1].files,
+            vec!["b/src/y.rs".to_string(), "b/src/z.rs".to_string()]
+        );
+        assert_eq!(pieces[1].after, vec!["x".to_string()]);
+        assert_eq!(pieces[1].notes, None);
+
+        // (plan, what the error must say)
+        let bad = [
+            (
+                json!({"pieces": [{"id": "x", "sites": ["a/src/x.rs:10", "a/src/x.rs:90"]}]}),
+                "sites in no piece",
+            ),
+            (
+                json!({"pieces": [{"id": "x", "sites": ["a/src/x.rs:10", "a/src/x.rs:90", "b/src/y.rs:5"]},
+                {"id": "y", "sites": ["b/src/y.rs:5"]}]}),
+                "in pieces x and y",
+            ),
+            (
+                json!({"pieces": [{"id": "x", "sites": ["a/src/x.rs:11"]}]}),
+                "isn't one of the sites",
+            ),
+            (
+                json!({"pieces": [{"id": "x", "sites": ["a/src/x.rs:10", "a/src/x.rs:90", "b/src/y.rs:5"], "after": ["z"]}]}),
+                "isn't another piece",
+            ),
+            (
+                json!({"pieces": [{"id": "x", "sites": ["a/src/x.rs:10", "a/src/x.rs:90"], "after": ["y"]},
+                {"id": "y", "sites": ["b/src/y.rs:5"], "after": ["x"]}]}),
+                "cycle",
+            ),
+        ];
+        for (plan, want) in bad {
+            let err = format!("{:#}", pieces_from_plan(&sites, &plan).unwrap_err());
+            assert!(err.contains(want), "want {want:?}, got {err:?} for {plan}");
+        }
+    }
+
+    #[test]
+    fn only_new_lint_hits_outside_the_pieces_files_count() {
+        let base = vec![
+            long_fn("a/src/x.rs", 10, "one"),
+            long_fn("a/src/w.rs", 3, "old"),
+        ];
+        let crates: BTreeSet<String> = ["a".to_string()].into();
+        let files = vec!["a/src/x.rs".to_string()];
+        // A helper over the limit in the piece's file is the lint step's,
+        // not this one's; the old hit in w.rs moved down two lines.
+        let after = vec![
+            long_fn("a/src/x.rs", 40, "helper"),
+            long_fn("a/src/w.rs", 5, "old"),
+        ];
+        assert!(new_hits(&after, &base, &files, &crates).is_empty());
+        let pushed = vec![
+            long_fn("a/src/w.rs", 5, "old"),
+            long_fn("a/src/w.rs", 80, "neighbour"),
+        ];
+        assert_eq!(
+            new_hits(&pushed, &base, &files, &crates),
+            vec!["a/src/w.rs:80 neighbour".to_string()]
+        );
+    }
+
+    #[test]
+    fn mod_lines_and_nothing_else_may_change_in_a_module_root() {
+        for (line, ok) in [
+            ("mod phases;", true),
+            ("pub(crate) mod helpers;", true),
+            ("", true),
+            ("pub mod api;", false),
+            ("mod phases { }", false),
+            ("use crate::x;", false),
+            ("fn f() {}", false),
+        ] {
+            assert_eq!(is_mod_line(line), ok, "{line:?}");
         }
     }
 
