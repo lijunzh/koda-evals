@@ -2592,7 +2592,7 @@ fn graded_arms(dirs: &Dirs, plan: &Plan) -> Vec<String> {
 /// unix socket path, and one koda's sandbox lets commands write.
 const SHORT_TMP: &str = "/tmp";
 
-fn cargo(dir: &Path, target: &Path, args: &[&str]) -> Result<std::process::Output> {
+pub(crate) fn cargo(dir: &Path, target: &Path, args: &[&str]) -> Result<std::process::Output> {
     Command::new("cargo")
         .args(args)
         .current_dir(dir)
@@ -2621,7 +2621,7 @@ fn git(repo: &Path, head: &[&str], path: Option<&Path>, tail: &[&str]) -> Result
     Ok(())
 }
 
-fn git_out(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git_out(dir: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
     if !out.status.success() {
         bail!(

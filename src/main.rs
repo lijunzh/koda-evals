@@ -17,6 +17,8 @@ mod proc;
 mod project;
 mod regrade;
 mod replay;
+mod replay_arm;
+mod replay_grade;
 mod report;
 mod run;
 mod seed;
@@ -137,6 +139,21 @@ enum ReplayStep {
     Plan { run_file: PathBuf, planner: String },
     /// Score every plan so far against the history, as a table.
     Score { run_file: PathBuf },
+    /// For the arms' run file: build the three trees, the prepared base's
+    /// `koda` and target folder, and the list of tests that pass on it.
+    PrepareArms { run_file: PathBuf },
+    /// The koda arm's planner: one plan, kept and scored.
+    PlanArm { run_file: PathBuf },
+    /// The koda arm: build the plan's pieces with workers and merge them.
+    RunArm { run_file: PathBuf },
+    /// Grade an arm's finished repository with the replay's tests.
+    Grade {
+        run_file: PathBuf,
+        /// The arm's name in the records.
+        arm: String,
+        /// Its repository.
+        dir: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -282,7 +299,7 @@ fn real_main() -> Result<ExitCode> {
                 ReplayStep::Task { run_file } => {
                     print!(
                         "{}",
-                        replay::task_text(&cli.root, &replay::load(&run_file)?)?
+                        replay::task_text(&cli.root, &replay::load(&run_file)?.replay)?
                     )
                 }
                 ReplayStep::Prepare { run_file } => {
@@ -297,6 +314,32 @@ fn real_main() -> Result<ExitCode> {
                 )?,
                 ReplayStep::Score { run_file } => {
                     replay::report(&replay::load(&run_file)?, &cli.root)?
+                }
+                ReplayStep::PrepareArms { run_file } => {
+                    let arms = replay_arm::load(&run_file)?;
+                    replay_grade::prepare(
+                        &arms.name,
+                        &arms.replay,
+                        &arms.agent,
+                        &cli.root,
+                        &koda_repo,
+                    )?
+                }
+                ReplayStep::PlanArm { run_file } => replay_arm::plan_arm(
+                    &replay_arm::load(&run_file)?,
+                    &cli.root,
+                    &koda_repo,
+                    &keystore,
+                )?,
+                ReplayStep::RunArm { run_file } => replay_arm::run_arm(
+                    &replay_arm::load(&run_file)?,
+                    &cli.root,
+                    &koda_repo,
+                    &keystore,
+                )?,
+                ReplayStep::Grade { run_file, arm, dir } => {
+                    let arms = replay_arm::load(&run_file)?;
+                    replay_grade::grade(&arms.name, &arms.replay, &cli.root, &arm, &dir)?;
                 }
             }
             Ok(ExitCode::SUCCESS)

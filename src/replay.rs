@@ -72,32 +72,32 @@ pub struct Feature {
     pub new: Vec<String>,
 }
 
-fn features(root: &Path, study: &Study) -> Result<Vec<Feature>> {
-    let path = root.join(&study.replay).join("features.json");
+pub(crate) fn features(root: &Path, replay: &Path) -> Result<Vec<Feature>> {
+    let path = root.join(replay).join("features.json");
     let text =
         std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
 }
 
-struct Dirs {
+pub(crate) struct Dirs {
     /// Records: `~/.cache/koda-swarm/<name>`.
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     /// Trees and checkouts: `/tmp/ks/<name>`.
-    work: PathBuf,
+    pub(crate) work: PathBuf,
 }
 
 impl Dirs {
-    fn new(study: &Study) -> Dirs {
+    pub(crate) fn new(name: &str) -> Dirs {
         Dirs {
-            root: util::home()
-                .join(".cache")
-                .join("koda-swarm")
-                .join(&study.name),
-            work: Path::new("/tmp/ks").join(&study.name),
+            root: util::home().join(".cache").join("koda-swarm").join(name),
+            work: Path::new("/tmp/ks").join(name),
         }
     }
-    fn start(&self) -> PathBuf {
-        self.work.join("trees").join("start")
+    pub(crate) fn tree(&self, which: &str) -> PathBuf {
+        self.work.join("trees").join(which)
+    }
+    pub(crate) fn start(&self) -> PathBuf {
+        self.tree("start")
     }
     fn run(&self, planner: &str, n: usize) -> PathBuf {
         self.root.join(planner).join(n.to_string())
@@ -107,7 +107,7 @@ impl Dirs {
 // ---------------------------------------------------------------- prompt
 
 /// What a planner's last reply must be (`--output-schema`).
-const PLAN_SCHEMA: &str = r#"{
+pub(crate) const PLAN_SCHEMA: &str = r#"{
   "type": "object",
   "additionalProperties": false,
   "required": ["rationale", "pieces"],
@@ -133,12 +133,12 @@ const PLAN_SCHEMA: &str = r#"{
 }"#;
 
 /// The task every arm gets: the replay's `TASK.md`.
-pub fn task_text(root: &Path, study: &Study) -> Result<String> {
-    let path = root.join(&study.replay).join("TASK.md");
+pub fn task_text(root: &Path, replay: &Path) -> Result<String> {
+    let path = root.join(replay).join("TASK.md");
     std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))
 }
 
-fn planner_prompt(workers: usize, task: &str) -> String {
+pub(crate) fn planner_prompt(workers: usize, task: &str) -> String {
     format!(
         "Plan the work below for {workers} workers who run at the same time. Each worker has \
          its own copy of this repository and sees only its own piece and your notes for it; \
@@ -168,15 +168,27 @@ fn planner_prompt(workers: usize, task: &str) -> String {
 
 /// Build the agent's koda and the starting repository.
 pub fn prepare(study: &Study, root: &Path, koda_repo: &Path) -> Result<PathBuf> {
-    let dirs = Dirs::new(study);
+    trees(&study.name, &study.replay, &study.agent, root, koda_repo)
+}
+
+/// The agent's koda (returned) and the replay's three trees under the
+/// run's work folder, built if they aren't there.
+pub(crate) fn trees(
+    name: &str,
+    replay: &Path,
+    agent: &str,
+    root: &Path,
+    koda_repo: &Path,
+) -> Result<PathBuf> {
+    let dirs = Dirs::new(name);
     std::fs::create_dir_all(&dirs.root)?;
-    let built = build::ensure(koda_repo, &study.agent)?;
+    let built = build::ensure(koda_repo, agent)?;
     if !dirs.start().exists() {
         let trees = dirs.work.join("trees");
         std::fs::create_dir_all(&trees)?;
         let out = Command::new(root.join("bin").join("replay-prepare"))
             .arg("--start")
-            .arg(root.join(&study.replay))
+            .arg(root.join(replay))
             .arg(koda_repo)
             .arg(&trees)
             .output()
@@ -216,7 +228,7 @@ fn spent(dirs: &Dirs, study: &Study) -> f64 {
 }
 
 /// A folder name that says nothing about the run in it.
-fn anonymous() -> String {
+pub(crate) fn anonymous() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u32(std::process::id());
@@ -236,7 +248,7 @@ pub fn plan(
         .planners
         .get(planner_name)
         .with_context(|| format!("the run file has no planner {planner_name}"))?;
-    let dirs = Dirs::new(study);
+    let dirs = Dirs::new(&study.name);
     let bin = prepare(study, root, koda_repo)?;
     let arm = planner.arm();
     let keys = if arm.base_url.is_some() {
@@ -244,7 +256,7 @@ pub fn plan(
     } else {
         swarm::keystore_keys(keystore)?
     };
-    let prompt = planner_prompt(planner.workers, &task_text(root, study)?);
+    let prompt = planner_prompt(planner.workers, &task_text(root, &study.replay)?);
     for n in 1..=study.repeats {
         let here = dirs.run(planner_name, n);
         if here.join("session.json").exists() {
@@ -371,7 +383,12 @@ pub struct Score {
 }
 
 /// Score `plan` (a planner's answer) against `features`.
-pub fn score(study: &Study, features: &[Feature], plan: &Value) -> Score {
+pub fn score(
+    builds_on: &[[String; 2]],
+    cluster: &[String],
+    features: &[Feature],
+    plan: &Value,
+) -> Score {
     let mut score = Score::default();
     let pieces: Vec<PlanPiece> = match serde_json::from_value(plan["pieces"].clone()) {
         Ok(pieces) => pieces,
@@ -444,14 +461,14 @@ pub fn score(study: &Study, features: &[Feature], plan: &Value) -> Score {
     score.pieces = pieces.len();
     score.groundwork = pieces.iter().filter(|p| p.features.is_empty()).count();
     score.starts_at_once = direct.iter().filter(|d| d.is_empty()).count();
-    score.dependencies_kept = study.builds_on.iter().all(|[later, earlier]| {
+    score.dependencies_kept = builds_on.iter().all(|[later, earlier]| {
         match (home.get(later.as_str()), home.get(earlier.as_str())) {
             (Some(&l), Some(&e)) => l == e || before[l].contains(&e),
             _ => false,
         }
     });
-    for (i, a) in study.cluster.iter().enumerate() {
-        for b in &study.cluster[i + 1..] {
+    for (i, a) in cluster.iter().enumerate() {
+        for b in &cluster[i + 1..] {
             if let (Some(&x), Some(&y)) = (home.get(a.as_str()), home.get(b.as_str()))
                 && !ordered(x, y)
             {
@@ -539,8 +556,8 @@ pub fn score(study: &Study, features: &[Feature], plan: &Value) -> Score {
 /// Score every plan the study has and print them as a table; the scores
 /// are kept as `scores.json`.
 pub fn report(study: &Study, root: &Path) -> Result<()> {
-    let dirs = Dirs::new(study);
-    let features = features(root, study)?;
+    let dirs = Dirs::new(&study.name);
+    let features = features(root, &study.replay)?;
     let mut all = BTreeMap::new();
     println!(
         "| Planner | Run | Cost | Calls | Pieces | Start at once | Dependencies kept | \
@@ -572,7 +589,7 @@ pub fn report(study: &Study, root: &Path) -> Result<()> {
                 );
                 continue;
             };
-            let s = score(study, &features, &plan);
+            let s = score(&study.builds_on, &study.cluster, &features, &plan);
             println!(
                 "| {name} | {n} | ${:.2} | {} | {}{} | {} | {} | {} | {} | {} | {} | {}% | {} lines | {}% | {} |",
                 session.usd,
@@ -647,6 +664,11 @@ mod tests {
         ]
     }
 
+    fn scored(plan: &Value) -> Score {
+        let study = study();
+        score(&study.builds_on, &study.cluster, &features(), plan)
+    }
+
     fn piece(id: &str, features: &[&str], files: &[&str], after: &[&str]) -> Value {
         json!({"id": id, "features": features, "files": files, "notes": "", "after": after})
     }
@@ -655,7 +677,7 @@ mod tests {
     fn a_plan_is_scored_against_the_history() {
         // One piece: nothing side by side, nothing in parallel.
         let one = json!({"pieces": [piece("all", &["a", "b", "c"], &["x.rs", "y.rs"], &[])]});
-        let s = score(&study(), &features(), &one);
+        let s = scored(&one);
         assert_eq!(s.problems, Vec::<String>::new());
         assert_eq!((s.pieces, s.starts_at_once), (1, 1));
         assert!(s.dependencies_kept);
@@ -672,7 +694,7 @@ mod tests {
             piece("pb", &["b"], &["x.rs", "b.rs"], &[]),
             piece("pc", &["c"], &["x.rs"], &[]),
         ]});
-        let s = score(&study(), &features(), &apart);
+        let s = scored(&apart);
         assert_eq!(s.problems, Vec::<String>::new());
         assert_eq!((s.pieces, s.starts_at_once), (3, 3));
         assert!(!s.dependencies_kept);
@@ -691,7 +713,7 @@ mod tests {
             piece("pb", &["b"], &[], &[]),
             piece("pc", &["c"], &[], &["pa"]),
         ]});
-        let s = score(&study(), &features(), &ordered);
+        let s = scored(&ordered);
         assert!(s.dependencies_kept);
         assert_eq!(s.cluster_pairs_side_by_side, 2);
         assert_eq!(s.shared_files_side_by_side, 1);
@@ -704,7 +726,7 @@ mod tests {
             piece("pa", &["a", "c"], &[], &["types"]),
             piece("pb", &["b"], &[], &["types"]),
         ]});
-        let s = score(&study(), &features(), &grounded);
+        let s = scored(&grounded);
         assert_eq!((s.pieces, s.groundwork, s.starts_at_once), (3, 1, 1));
         assert!(s.dependencies_kept);
         assert_eq!(s.shared_files_side_by_side, 1);
@@ -737,7 +759,7 @@ mod tests {
             (json!({"pieces": "none"}), "not a plan"),
         ];
         for (plan, problem) in cases {
-            let s = score(&study(), &features(), &plan);
+            let s = scored(&plan);
             assert!(
                 s.problems.iter().any(|p| p.contains(problem)),
                 "{plan}: {:?}",
