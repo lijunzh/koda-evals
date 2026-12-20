@@ -1,0 +1,20 @@
+# 0.9.3 release check, compaction: lijunzh/koda#2080 splits up compact.rs. The
+# task pins a 32K window, so it compacts. Last run: haiku-092-compact-check on
+# 80bfe79, passed, about $0.02. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-093-compact-check.toml
+#
+# Result, 20261220T040241Z: passed with two compactions.
+name = "haiku-093-compact-check"
+tasks = ["behaviour-spec-after-compact"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "e7bf15d"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
