@@ -1,0 +1,23 @@
+# 0.9.3 release check on Haiku. The routine `core` (23 tasks) on the candidate
+# e7bf15d: long functions split across the engine (lijunzh/koda#2080), session
+# and MCP fixes (#2086, #2088), the cargo update (#2087). Last run:
+# haiku-092-check on 80bfe79, 23 of 23, about $0.15. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-093-check.toml
+#
+# Result, 20261220T040422Z: 23 of 23, both serve tasks included; the largest
+# request 89K (subagent-read-runbooks).
+name = "haiku-093-check"
+repeats = 1
+tags = ["core"]
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "e7bf15d"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

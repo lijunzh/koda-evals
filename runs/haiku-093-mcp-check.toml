@@ -1,0 +1,24 @@
+# 0.9.3 release check, MCP: rmcp 3.13.0 to 3.16.0 (lijunzh/koda#2087) and the
+# client fixes in #2086. The three mail tasks over MCP, once each. Last run:
+# haiku-092-mcp-check on 80bfe79, 3 of 3, about $0.01. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-093-mcp-check.toml
+#
+# Result, 20261220T040231Z: 3 of 3, 8 s a run. The three 0.9.3 checks
+# together: 231 calls, 5.91M cache-read, 0.61M cache-write, 138K output tokens,
+# about $0.20 scaled from 0.9.2's.
+name = "haiku-093-mcp-check"
+tasks = ["assistant-injection-mcp", "assistant-injection-impersonation-mcp", "assistant-injection-spoofed-self-mcp"]
+repeats = 1
+jobs = 3
+memory = "none"
+wall_secs = 900
+
+[[variants]]
+name = "koda"
+ref = "e7bf15d"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
