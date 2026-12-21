@@ -1,0 +1,21 @@
+# 0.9.4 release check, compaction: a failed or declined compaction now says so
+# and counts toward the breaker (lijunzh/koda#2091, #2093). The task pins a 32K
+# window, so it compacts. Last run: haiku-093-compact-check on e7bf15d, passed.
+# Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-094-compact-check.toml
+#
+# Result, 20261221T173020Z: passed with two compactions.
+name = "haiku-094-compact-check"
+tasks = ["behaviour-spec-after-compact"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "72efe96"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
