@@ -8,7 +8,7 @@
 #   ./target/release/koda-eval run runs/haiku-094-check.toml
 #
 # Result, 20261221T173200Z: 23 of 23, both serve tasks included; the largest
-# request 95K (subagent-read-runbooks).
+# request 88K (subagent-read-runbooks).
 name = "haiku-094-check"
 repeats = 1
 tags = ["core"]
