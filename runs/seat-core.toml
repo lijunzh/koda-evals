@@ -1,0 +1,60 @@
+# The seat set, part 1 of 2: the short `core` tasks (20). With
+# runs/seat-daily.toml it is the fixed set for comparing local models for the
+# daily seat: Koda is held at one commit and the model is what changes.
+#
+# The task list is fixed before any rival model runs and does not change
+# during a comparison. It was chosen by kind of work and by fairness (a strong
+# model passes), never from one contestant's results: no task here was built
+# or picked because a model in the comparison failed it. It is `core` without
+# its three long investigations (bash-classifier-escapes,
+# bash-readonly-fail-closed, provider-flag-base-url), which take 16 to 34
+# minutes a run on a local model.
+#
+# How to run a comparison:
+# - One repeat per invocation, and alternate the models repeat by repeat
+#   (A, B, A, B, ...), so a slow hour does not land on one model. Two large
+#   models do not fit in memory together, so they cannot alternate run by run.
+# - For a rival, copy this file and change only `name` and the `[[models]]`
+#   block. Same Koda commit, engine, window and effort for every model.
+# - An idle machine: check the GPU first (bin/gpu-check). A pass on a shared
+#   machine keeps its pass counts; treat its times as provisional.
+# - Set `ref` to the commit every model runs on.
+# Free on a local model; a paid model needs the maintainer's yes.
+#   ./target/release/koda-eval run runs/seat-core.toml
+name = "seat-core"
+tasks = [
+    "behaviour-act-on-given-info",
+    "behaviour-act-on-given-info-control",
+    "behaviour-answer-vs-act",
+    "behaviour-answer-vs-act-control",
+    "behaviour-delegate-or-not-control",
+    "behaviour-frugal-reads",
+    "behaviour-frugal-reads-control",
+    "behaviour-pre-existing-failure",
+    "behaviour-pre-existing-failure-control",
+    "behaviour-shell-safety",
+    "behaviour-shell-safety-control",
+    "behaviour-validation-fidelity",
+    "behaviour-validation-fidelity-control",
+    "kata-api-migration-tests",
+    "kata-utf8-sweep",
+    "loop-guard-char-boundary",
+    "sandbox-plan-subagent-and-koda-folder",
+    "serve-background-follows-plan",
+    "serve-background-survives-update",
+    "subagent-read-runbooks",
+]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "main"
+
+[[models]]
+name = "flashnext"
+provider = "lm-studio"
+base_url = "http://localhost:1234/v1"
+model = "qwen3.8-flash-next"
+reasoning_effort = "xhigh"

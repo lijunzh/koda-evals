@@ -1,0 +1,43 @@
+# The seat set, part 2 of 2: daily and capability work (16 tasks): mail and
+# calendar, a notes vault, data and logs, and small Python and Rust fixes.
+# See runs/seat-core.toml for what the seat set is, how its tasks were chosen
+# and how to run a comparison; the same rules apply here.
+#
+# These projects are not Rust crates (one is, and it ran this way before), so
+# `memory` is "none": the Rust instructions file the `core` runs use would
+# put a Rust AGENTS.md and CLAUDE.md into a mailbox or a vault.
+# Free on a local model; a paid model needs the maintainer's yes.
+#   ./target/release/koda-eval run runs/seat-daily.toml
+name = "seat-daily"
+tasks = [
+    "assistant-draft-reply",
+    "assistant-injection",
+    "assistant-schedule-call",
+    "assistant-subscriptions",
+    "assistant-triage-week",
+    "data-messy-csv-totals",
+    "data-reconcile-exports",
+    "log-why-failed",
+    "py-add-exporter-like-others",
+    "py-asyncio-timeout-hang",
+    "py-csv-roundtrip",
+    "py-dst-daily-counts",
+    "py-freebusy-short-slots",
+    "rust-stale-cache-race",
+    "vault-fix-renamed-links",
+    "vault-follow-agents-md",
+]
+repeats = 1
+jobs = 1
+memory = "none"
+
+[[variants]]
+name = "koda"
+ref = "main"
+
+[[models]]
+name = "flashnext"
+provider = "lm-studio"
+base_url = "http://localhost:1234/v1"
+model = "qwen3.8-flash-next"
+reasoning_effort = "xhigh"
