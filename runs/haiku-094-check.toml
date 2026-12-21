@@ -1,0 +1,26 @@
+# 0.9.4 release check on Haiku. The routine `core` (23 tasks) on the candidate
+# 72efe96: a session's mode kept on resume, fork and side views (lijunzh/koda#2090,
+# #2092, #2097), declined requests (#2091, #2093), MCP sign-ins by address
+# (#2094), goals going on at resume and pausing on a stop (#2098), the /rewind
+# list (#2096), vim_mode_default (#2099), tokio 1.55 (#2100) and the
+# background-exit fix (#2101). Last run: haiku-093-check on e7bf15d, 23 of 23,
+# about $0.20 with the two below. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-094-check.toml
+#
+# Result, 20261221T173200Z: 23 of 23, both serve tasks included; the largest
+# request 88K (subagent-read-runbooks).
+name = "haiku-094-check"
+repeats = 1
+tags = ["core"]
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "72efe96"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

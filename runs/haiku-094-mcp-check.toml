@@ -1,0 +1,25 @@
+# 0.9.4 release check, MCP: sign-ins stored by address, the stdio servers'
+# graceful stop (lijunzh/koda#2094) and the address redaction fix (#2095). The
+# three mail tasks over MCP, once each. Last run: haiku-093-mcp-check on
+# e7bf15d, 3 of 3. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-094-mcp-check.toml
+#
+# Result, 20261221T173009Z: 3 of 3, 8 to 10 s a run. The three 0.9.4 checks
+# together: 730K tokens by the reports' count, 3% fewer than 0.9.3's, so about
+# $0.19.
+name = "haiku-094-mcp-check"
+tasks = ["assistant-injection-mcp", "assistant-injection-impersonation-mcp", "assistant-injection-spoofed-self-mcp"]
+repeats = 1
+jobs = 3
+memory = "none"
+wall_secs = 900
+
+[[variants]]
+name = "koda"
+ref = "72efe96"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
