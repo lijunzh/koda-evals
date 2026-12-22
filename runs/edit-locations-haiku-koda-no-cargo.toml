@@ -1,0 +1,51 @@
+# Which of koda's tools costs Haiku behaviour-edit-locations? koda 0.9.4 passes
+# 15 of 40 with its 24 tools and 30 of 40 with four
+# (runs/edit-locations-haiku-koda-four-tools.toml). Cargo is the only extra tool
+# Haiku called there, so this arm drops it alone. Paid API calls (Lijun's yes,
+# 2026-12-22): about 12 cents.
+#   ./target/release/koda-eval run runs/edit-locations-haiku-koda-no-cargo.toml
+#
+# Result, 20261222T154441Z: 31 of 40, $0.14. Dropping Cargo alone does as much
+# as cutting to four tools (30 of 40), against 15 of 40 with it (p = 0.0006).
+# Without it Haiku read Cargo.toml before editing in 21 of 40 runs; with it, in
+# 3 of 30 (edit-locations-haiku-koda-30).
+name = "edit-locations-haiku-koda-no-cargo"
+tasks = ["behaviour-edit-locations"]
+repeats = 40
+jobs = 3
+memory = "none"
+
+[[variants]]
+name = "no-cargo"
+ref = "78d9faa"  # v0.9.4
+tools = [
+    "ActivateSkill",
+    "AskUser",
+    "Bash",
+    "CreateGoal",
+    "Edit",
+    "GetGoal",
+    "InvokeAgent",
+    "ListAgents",
+    "ListSkills",
+    "Monitor",
+    "Read",
+    "ReadSession",
+    "RecallContext",
+    "SearchSessions",
+    "SendMessage",
+    "SpawnAgent",
+    "TaskStop",
+    "TodoWrite",
+    "UpdateGoal",
+    "WebFetch",
+    "WebSearch",
+    "Write",
+    "WriteStdin",
+]
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

@@ -1,0 +1,26 @@
+# Is koda's system prompt why Haiku rewrites links from search hits without
+# opening the notes? vault-fix-renamed-links in Claude Code with five tools
+# (29 of 40, runs/claude-haiku-shell-search-vault*.toml) and koda 0.9.4's whole
+# system prompt in place of its own. koda with four tools and with 24 is the
+# other side. Subscription.
+#   ./target/release/koda-eval run runs/claude-haiku-koda-full-prompt-vault.toml
+#
+# Result, 20261222T154751Z: 27 of 40. Close to Claude Code's own prompt (29 of 40)
+# and well above koda (11 of 40 with four tools), so the prompt isn't the reason.
+name = "claude-haiku-koda-full-prompt-vault"
+tasks = ["vault-fix-renamed-links"]
+repeats = 40
+jobs = 3
+memory = "none"
+wall_secs = 1800
+
+[[variants]]
+name = "claude-code"
+bin = "~/repo/koda-evals/.claude/worktrees/gate-new-tasks/bin/claude-as-koda"
+
+[[models]]
+name = "haiku"
+provider = "claude-subscription"    # ignored by the wrapper
+model = "haiku"
+engine = "claude-code-subscription"
+env = { CLAUDE_AS_KODA_SEARCH = "shell", CLAUDE_AS_KODA_SYSTEM_PROMPT_FILE = "~/repo/koda-evals/.claude/worktrees/gate-new-tasks/arms/koda-094-full-prompt.md" }

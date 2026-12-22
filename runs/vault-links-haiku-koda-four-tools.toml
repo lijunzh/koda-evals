@@ -1,0 +1,27 @@
+# Does koda's tool list cost Haiku a second task? vault-fix-renamed-links with
+# the four tools of runs/edit-locations-haiku-koda-four-tools.toml. On aecc6d9
+# (0.9.3), the build of its control: 8 of 20 in lean-prompt-haiku-hard-clean
+# (20261221T224344Z, the control arm), same settings. Paid API calls (Lijun's
+# yes, 2026-12-22): about 24 cents.
+#   ./target/release/koda-eval run runs/vault-links-haiku-koda-four-tools.toml
+#
+# Result, 20261222T154441Z: 11 of 40, $0.22, against 8 of 20 with the full list
+# (p = 0.4) and 29 of 40 in Claude Code (p = 0.0001). The tool list isn't the
+# reason here. 17 runs changed the cheatsheet's examples and 14 got the sync
+# note wrong, which holds a Markdown link with %20 in it.
+name = "vault-links-haiku-koda-four-tools"
+tasks = ["vault-fix-renamed-links"]
+repeats = 40
+jobs = 3
+memory = "none"
+
+[[variants]]
+name = "four-tools"
+ref = "aecc6d9854d15d78d31cc72b7f1477b8959427b1"
+tools = ["Read", "Write", "Edit", "Bash"]
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
