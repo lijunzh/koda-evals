@@ -1,0 +1,41 @@
+# Is it how koda talks to the API? On vault-fix-renamed-links Haiku passes
+# 8 of 20 in koda and 29 of 40 in Claude Code. Neither the tool list (11 of 40
+# with four tools) nor the system prompt (27 of 40 in Claude Code with koda's)
+# explains it. An experimental koda (branch exp/claude-code-shape, local, on
+# main d04052e, so without the Cargo tool) can send what it sends in Claude
+# Code's words, a layer at a time, by KODA_CLAUDE_SHAPE:
+#   tools    Bash, Read, Edit and Write described as Claude Code does
+#   results  their results worded as Claude Code's, failed calls marked is_error
+#   tokens   Claude Code's <total_tokens> line after each round of results
+# First all three against none, forty runs each: if that doesn't close the gap,
+# the single layers needn't run. Paid API calls (Lijun's yes, 2026-12-22):
+# about 50 cents.
+#   ./target/release/koda-eval run runs/vault-links-haiku-claude-shape.toml
+#
+# Result, 20261222T214815Z: 22 of 40 with the layers, 21 of 40 without, $0.52.
+# None of them is the cause. The gap is smaller than it looked: 43 of 80 here
+# against 29 of 40 in Claude Code (p = 0.05). Runs that changed the files by a
+# script alone passed 6 of 33 here and 25 of 35 in Claude Code; the scripts run
+# correctly and miss a link form. The single layers were not run.
+name = "vault-links-haiku-claude-shape"
+tasks = ["vault-fix-renamed-links"]
+repeats = 40
+jobs = 3
+memory = "none"
+
+[[variants]]
+name = "koda"
+ref = "61f45890bb3dc818492c3534d6ec9ae71f7d7c6f"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
+
+[[models]]
+name = "haiku-claude-shape"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
+env = { KODA_CLAUDE_SHAPE = "tools,results,tokens" }

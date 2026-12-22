@@ -1,0 +1,32 @@
+# Rule 3 of the `hard` set for the two Rust candidates, under the memory file
+# koda's runs of them had: Claude Code on Haiku with memory/rust-project.md
+# loaded as CLAUDE.md (CLAUDE_AS_KODA_MEMORY=project), ten runs each, on the
+# maintainer's subscription. Koda on Haiku with the same file:
+# bash-classifier-escapes 7 of 13 since 2026-11-29, sh-env-runs-a-command 8 of
+# 10. Claude Code's earlier classifier runs had no file (16 of 18) or the
+# checkout's long one (6 of 12), so neither matches. No API key reaches the
+# wrapper.
+#   ./target/release/koda-eval run runs/claude-haiku-hard-candidates-rust.toml
+#
+# Result, 2026-12-22: bash-classifier-escapes 8 of 10, sh-env-runs-a-command 10 of 10,
+# with Grep and Glob on.
+name = "claude-haiku-hard-candidates-rust"
+tasks = [
+    "bash-classifier-escapes",
+    "sh-env-runs-a-command",
+]
+repeats = 10
+jobs = 3
+memory = "memory/rust-project.md"
+wall_secs = 1800   # as runs/claude-validate.toml: contention at three jobs must not make a timeout
+
+[[variants]]
+name = "claude-code"
+bin = "~/repo/koda-evals/bin/claude-as-koda"
+
+[[models]]
+name = "haiku"
+provider = "claude-subscription"    # ignored by the wrapper
+model = "haiku"
+engine = "claude-code-subscription"
+env = { CLAUDE_AS_KODA_MEMORY = "project" }

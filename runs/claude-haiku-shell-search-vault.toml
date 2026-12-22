@@ -1,0 +1,27 @@
+# Claude Code on Haiku with its own default search, on the maintainer's
+# subscription: no Grep or Glob, `grep` and `find` through Bash
+# (CLAUDE_AS_KODA_SEARCH=shell). bin/claude-as-koda names both tools, which
+# Claude Code 2.1.346 doesn't offer by default, so the earlier runs
+# (runs/claude-haiku-hard-candidates*.toml, runs/edit-locations-haiku-claude-30.toml)
+# compared koda with a set-up neither ships. This arm says how much of the
+# difference is the search tools. With the tools: 16 of 20; koda: 8 of 20.
+#   ./target/release/koda-eval run runs/claude-haiku-shell-search-vault.toml
+#
+# Result, 2026-12-22: 15 of 20.
+name = "claude-haiku-shell-search-vault"
+tasks = ["vault-fix-renamed-links"]
+repeats = 20
+jobs = 3
+memory = "none"
+wall_secs = 1800
+
+[[variants]]
+name = "claude-code"
+bin = "~/repo/koda-evals/bin/claude-as-koda"
+
+[[models]]
+name = "haiku"
+provider = "claude-subscription"    # ignored by the wrapper
+model = "haiku"
+engine = "claude-code-subscription"
+env = { CLAUDE_AS_KODA_SEARCH = "shell" }

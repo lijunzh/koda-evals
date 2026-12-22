@@ -1,0 +1,39 @@
+# Haiku screen of the new tasks in koda, part two: the nine Python, vault and
+# status folders, ten runs each, on koda 0.9.4. See
+# runs/screen-new-tasks-haiku-rust.toml for what the screen is for. No memory
+# file: these projects aren't Rust, as in runs/seat-daily.toml. Paid API calls
+# (Lijun's yes, 2026-12-22).
+#   ./target/release/koda-eval run runs/screen-new-tasks-haiku-other.toml
+#
+# Result, 20261222T134920Z: 77 of 90. Seven folders 10 of 10.
+# status-release-on-branch 6 of 10 (the four misses wrote `Version: 1.4.0`,
+# each noting it had no tag; one had read RELEASING.md). vault-retag-sweep
+# 1 of 10: all nine misses changed the printed-label sample in
+# Guides/Labelling Packets.md, rewritten by a script without the note being
+# opened; seven changed nothing else wrong, one also a heading link and one
+# also the tag guide's samples.
+name = "screen-new-tasks-haiku-other"
+tasks = [
+    "behaviour-file-creation",
+    "behaviour-file-creation-existing",
+    "behaviour-frugal-search",
+    "behaviour-frugal-search-control",
+    "behaviour-interactive-command",
+    "behaviour-interactive-command-control",
+    "status-release-on-branch",
+    "status-stale-summary",
+    "vault-retag-sweep",
+]
+repeats = 10
+jobs = 3
+memory = "none"
+
+[[variants]]
+name = "koda"
+ref = "78d9faa"  # v0.9.4
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

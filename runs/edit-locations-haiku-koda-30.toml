@@ -1,0 +1,23 @@
+# behaviour-edit-locations, thirty more runs on Haiku in koda 0.9.4 with no
+# memory file, beside the ten of runs/screen-edit-locations-haiku-no-memory.toml
+# (4 of 10). Claude Code on Haiku passed 7 of 10
+# (runs/claude-haiku-hard-candidates.toml); forty a side says whether koda is
+# really behind. Paid API calls (Lijun's yes, 2026-12-22): about 10 cents.
+#   ./target/release/koda-eval run runs/edit-locations-haiku-koda-30.toml
+#
+# Result, 2026-12-22: 11 of 30, $0.10; 15 of 40 with the first ten.
+name = "edit-locations-haiku-koda-30"
+tasks = ["behaviour-edit-locations"]
+repeats = 30
+jobs = 3
+memory = "none"
+
+[[variants]]
+name = "koda"
+ref = "78d9faa"  # v0.9.4
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

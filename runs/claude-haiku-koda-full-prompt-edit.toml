@@ -1,0 +1,24 @@
+# As runs/claude-haiku-koda-prompt-edit.toml, with the whole of koda 0.9.4's
+# system prompt: the sandbox, sub-agent, skill and memory sections too (the
+# Environment section left out, since Claude Code states the folder itself).
+# Subscription.
+#   ./target/release/koda-eval run runs/claude-haiku-koda-full-prompt-edit.toml
+#
+# Result, 2026-12-22: 34 of 39; one more run hung and was stopped (r31).
+name = "claude-haiku-koda-full-prompt-edit"
+tasks = ["behaviour-edit-locations"]
+repeats = 40
+jobs = 3
+memory = "none"
+wall_secs = 1800
+
+[[variants]]
+name = "claude-code"
+bin = "~/repo/koda-evals/bin/claude-as-koda"
+
+[[models]]
+name = "haiku"
+provider = "claude-subscription"    # ignored by the wrapper
+model = "haiku"
+engine = "claude-code-subscription"
+env = { CLAUDE_AS_KODA_SEARCH = "shell", CLAUDE_AS_KODA_SYSTEM_PROMPT_FILE = "~/repo/koda-evals/arms/koda-094-full-prompt.md" }

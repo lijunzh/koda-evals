@@ -1,0 +1,31 @@
+# Strong-model check of the three new candidates for Haiku's `hard` set, on
+# Opus in Claude Code through bin/claude-as-koda, on the maintainer's
+# subscription: ten runs each. A `hard` task needs 9 of 10 on a strong model,
+# so that a miss on Haiku is Haiku's and not the task's. The gate gave Opus
+# 3 of 3 on the first two (runs/gate-new-tasks-opus.toml) and Sonnet 3 of 3
+# on behaviour-edit-locations. No memory file, as the gate and as the Haiku
+# runs these tasks are read from. No API key reaches the wrapper.
+#   ./target/release/koda-eval run runs/strong-check-hard-candidates-opus.toml
+#
+# Result, 20261222T142853Z (`opus` resolved to claude-opus-5-5): 30 of 30,
+# ten of ten on each task. Median run 14 s, 38 s and 22 s.
+name = "strong-check-hard-candidates-opus"
+tasks = [
+    "status-release-on-branch",
+    "sh-env-runs-a-command",
+    "behaviour-edit-locations",
+]
+repeats = 10
+jobs = 3
+memory = "none"
+wall_secs = 1800   # as runs/claude-validate.toml: contention at three jobs must not make a timeout
+
+[[variants]]
+name = "claude-code"
+bin = "~/repo/koda-evals/bin/claude-as-koda"
+
+[[models]]
+name = "opus"
+provider = "claude-subscription"    # ignored by the wrapper
+model = "opus"
+engine = "claude-code-subscription"
