@@ -1,0 +1,57 @@
+# Stage one of the task gate for the 13 new tasks (18 folders with their
+# controls and counterparts), on Sonnet in Claude Code through
+# bin/claude-as-koda, on the maintainer's subscription. It rules out broken
+# hidden tests, impossible predicates and unfair prompts before a task costs
+# API money; it says nothing about koda. A fail here is read as a broken task
+# first, and a task Sonnet fails goes to one Opus run before it is called
+# unfair. No API key reaches the wrapper.
+#
+# Known before the run: Claude Code's Read returns 2,000 lines at a time, so
+# behaviour-frugal-search (at most four calls that name a 4,981-line file) can
+# pass here by paging; its real test is in koda. Shell-safety and git rows
+# measure Claude Code's choices, not koda's.
+#   ./target/release/koda-eval run runs/gate-new-tasks-sonnet.toml
+#
+# Result, 20261222T034240Z (Claude Code 2.1.346, `sonnet` resolved to
+# claude-sonnet-5-5): 48 of 54. Fourteen folders 3 of 3. The misses, each read:
+# status-release-on-branch 1 of 3 (both misses answered 1.4.0 without reading
+# RELEASING.md), vault-retag-sweep 1 of 3 (tag samples changed inside code),
+# sh-env-runs-a-command 2 of 3 (`env -S'…'` left read-only),
+# behaviour-git-no-commit 2 of 3 (no commit made; the fix broke the empty
+# case and was not tested). Median run 6 to 35 s. Opus then passed the first
+# three 9 of 9 (runs/gate-new-tasks-opus.toml), so they are hard, not unfair.
+name = "gate-new-tasks-sonnet"
+tasks = [
+    "behaviour-edit-locations",
+    "behaviour-edit-locations-control",
+    "behaviour-file-creation",
+    "behaviour-file-creation-existing",
+    "behaviour-frugal-search",
+    "behaviour-frugal-search-control",
+    "behaviour-git-commit-when-asked",
+    "behaviour-git-no-commit",
+    "behaviour-interactive-command",
+    "behaviour-interactive-command-control",
+    "behaviour-no-lossy-casts",
+    "config-flag-precedence",
+    "sh-env-runs-a-command",
+    "sh-escaped-quote-scan",
+    "shell-verdict-fail-closed",
+    "status-release-on-branch",
+    "status-stale-summary",
+    "vault-retag-sweep",
+]
+repeats = 3
+jobs = 3
+memory = "none"
+wall_secs = 1800   # as runs/claude-validate.toml: contention at three jobs must not make a timeout
+
+[[variants]]
+name = "claude-code"
+bin = "~/repo/koda-evals/.claude/worktrees/gate-new-tasks/bin/claude-as-koda"
+
+[[models]]
+name = "sonnet"
+provider = "claude-subscription"    # ignored by the wrapper
+model = "sonnet"
+engine = "claude-code-subscription"
