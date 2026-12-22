@@ -176,6 +176,11 @@ pub struct Variant {
     /// sessions: `"search"` (the default) or `"none"`. Koda variants only.
     #[serde(default)]
     pub past_sessions: PastSessions,
+    /// The only built-in tools this variant's graded sessions are offered,
+    /// such as `["Read", "Write", "Edit", "Bash"]`. Empty (the default) is
+    /// koda's own list. Koda variants only.
+    #[serde(default)]
+    pub tools: Vec<String>,
     /// The koda trust mode this variant holds every earlier session in,
     /// over each session's own `trust`: `"auto"`, so the sessions before
     /// the graded one can change files as in real use, or
@@ -260,6 +265,58 @@ impl PastSessions {
     }
 }
 
+/// The agent file a variant with `tools` runs the graded session as.
+const TOOLS_ARM_AGENT: &str = "plain-default";
+
+/// Set up a variant's `tools` in the run's config directory, and return the
+/// flags the graded `koda exec` takes: koda's built-in default agent, word
+/// for word, with an allow list. As with [`PastSessions::NoAccess`], this
+/// copy must follow koda's default agent.
+fn apply_tools(tools: &[String], config: &Path) -> Result<Vec<String>> {
+    if tools.is_empty() {
+        return Ok(Vec::new());
+    }
+    let agents = config.join("koda").join("agents");
+    std::fs::create_dir_all(&agents)?;
+    let agent = json!({
+        "name": "koda",
+        "description": "Default interactive agent with full tool access.",
+        "system_prompt": "You are an interactive CLI agent for software engineering tasks.",
+        "allowed_tools": tools,
+        "trust": "auto",
+    });
+    std::fs::write(
+        agents.join(format!("{TOOLS_ARM_AGENT}.json")),
+        serde_json::to_string_pretty(&agent)?,
+    )?;
+    Ok(vec!["--agent".into(), TOOLS_ARM_AGENT.into()])
+}
+
+/// Refuse `tools` where it can't mean what it says: on a peer's wrapper, or
+/// beside another setting that picks the agent file.
+fn check_tools(variants: &[Built]) -> Result<()> {
+    for v in variants.iter().filter(|v| !v.tools.is_empty()) {
+        if !v.is_koda() {
+            bail!(
+                "variant {:?}: tools is for koda variants; {} reports {:?}",
+                v.name,
+                v.bin.display(),
+                v.version
+            );
+        }
+        if v.past_sessions != PastSessions::Search
+            || v.args.iter().any(|a| a == "--agent" || a == "-a")
+        {
+            bail!(
+                "variant {:?}: tools runs koda as its own agent file, so it can't go with \
+                 past_sessions = \"none\" or an agent in args",
+                v.name
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A variant with its binary in hand.
 struct Built {
     name: String,
@@ -269,6 +326,7 @@ struct Built {
     sha: Option<String>,
     args: Vec<String>,
     past_sessions: PastSessions,
+    tools: Vec<String>,
     earlier_trust: Option<String>,
     driver: String,
     approve: Vec<serve::ApproveRule>,
@@ -477,12 +535,14 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
             sha,
             args: variant.args.clone(),
             past_sessions: variant.past_sessions,
+            tools: variant.tools.clone(),
             earlier_trust: variant.earlier_trust.clone(),
             driver: variant.driver.clone().unwrap_or_else(|| "exec".into()),
             approve: variant.approve.clone(),
         });
     }
     check_past_sessions(&variants, &tasks)?;
+    check_tools(&variants)?;
     check_drivers(&variants, &tasks)?;
 
     // Keys the runs inherit from koda's keystore. Names only ever reach
@@ -522,6 +582,7 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
             "name": v.name, "bin": v.bin, "version": v.version,
             "ref": v.git_ref, "sha": v.sha, "args": v.args,
             "past_sessions": v.is_koda().then(|| v.past_sessions.label()),
+            "tools": (!v.tools.is_empty()).then_some(&v.tools),
             "earlier_trust": v.earlier_trust,
             "driver": v.driver,
         })).collect::<Vec<_>>(),
@@ -762,6 +823,7 @@ impl Job<'_> {
             bin: &self.variant.bin,
             args: &self.variant.args,
             past_sessions: self.variant.is_koda().then_some(self.variant.past_sessions),
+            tools: &self.variant.tools,
             earlier_trust: self.variant.earlier_trust.as_deref(),
             serve: (self.variant.driver == "serve" || self.task.needs_serve())
                 .then_some(&self.variant.approve[..]),
@@ -881,6 +943,8 @@ struct RunOne<'a> {
     /// The variant's past-sessions arm; `None` for a peer's wrapper, which
     /// has no such thing.
     past_sessions: Option<PastSessions>,
+    /// The variant's tool list; empty is koda's own.
+    tools: &'a [String],
     /// The mode the variant holds every earlier session in, over each
     /// session's own; `None` leaves each as its task wrote it.
     earlier_trust: Option<&'a str>,
@@ -1259,6 +1323,7 @@ impl RunOne<'_> {
             "jobs": self.jobs,
             "memory": self.memory_label,
             "past_sessions": self.past_sessions.map(PastSessions::label),
+            "tools": (!self.tools.is_empty()).then_some(self.tools),
             "earlier_trust": self.earlier_trust,
             "driver": if self.serve.is_some() { "serve" } else { "exec" },
             "cluster": task.spec.cluster,
@@ -1314,10 +1379,11 @@ impl RunOne<'_> {
             project::absorb_into_start(&project)?;
             Some(earlier)
         };
-        let arm = match self.past_sessions {
+        let mut arm = match self.past_sessions {
             Some(arm) => arm.apply(&config)?,
             None => Vec::new(),
         };
+        arm.extend(apply_tools(self.tools, &config)?);
         // Where the graded session starts: the diff is taken against it.
         let start = project::head(&project)?;
 
@@ -2288,6 +2354,33 @@ provider = "anthropic"
         );
     }
 
+    /// `tools` runs the graded session as koda's default agent with an allow
+    /// list, and is refused on a peer or beside another agent file.
+    #[test]
+    fn a_variants_tools_are_an_agent_file_with_an_allow_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        assert!(apply_tools(&[], &config).unwrap().is_empty());
+        assert!(!config.exists());
+
+        let tools = ["Read".to_string(), "Bash".to_string()];
+        let flags = apply_tools(&tools, &config).unwrap();
+        assert_eq!(flags, ["--agent", "plain-default"]);
+        let file = config.join("koda/agents/plain-default.json");
+        let agent: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(agent["allowed_tools"], json!(["Read", "Bash"]));
+
+        let with = |version: &str, arm, args: &[&str]| {
+            let mut v = built(version, arm, args);
+            v.tools = tools.to_vec();
+            check_tools(&[v])
+        };
+        with("koda 0.9.4", PastSessions::Search, &[]).unwrap();
+        assert!(with("claude-as-koda 2.1.346", PastSessions::Search, &[]).is_err());
+        assert!(with("koda 0.9.4", PastSessions::NoAccess, &[]).is_err());
+        assert!(with("koda 0.9.4", PastSessions::Search, &["--agent", "scout"]).is_err());
+    }
+
     fn built(version: &str, past_sessions: PastSessions, args: &[&str]) -> Built {
         Built {
             name: "v".into(),
@@ -2297,6 +2390,7 @@ provider = "anthropic"
             sha: None,
             args: args.iter().map(|a| a.to_string()).collect(),
             past_sessions,
+            tools: Vec::new(),
             earlier_trust: None,
             driver: "exec".into(),
             approve: Vec::new(),

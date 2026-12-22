@@ -1,0 +1,29 @@
+# Is koda's tool list why Haiku skips looking at the project's layout?
+# behaviour-edit-locations on Haiku: koda 0.9.4 passes 15 of 40 with its 24
+# tools, Claude Code 38 of 40 with its default ones, and koda's system prompt
+# isn't the reason (runs/claude-haiku-koda-prompt-edit.toml). This arm is koda
+# 0.9.4 with four tools and nothing else changed. The control is the forty runs
+# of screen-edit-locations-haiku-no-memory and edit-locations-haiku-koda-30.
+# Paid API calls (Lijun's yes, 2026-12-22): about 14 cents.
+#   ./target/release/koda-eval run runs/edit-locations-haiku-koda-four-tools.toml
+#
+# Result, 20261222T152638Z: 30 of 40, $0.12. Against 15 of 40 with the full
+# list (Fisher's exact, p = 0.001) and 38 of 40 in Claude Code (p = 0.03).
+# koda's request differed from the control's only in the tool list and one line
+# of the sub-agent list, which names the arm's agent file.
+name = "edit-locations-haiku-koda-four-tools"
+tasks = ["behaviour-edit-locations"]
+repeats = 40
+jobs = 3
+memory = "none"
+
+[[variants]]
+name = "four-tools"
+ref = "78d9faa"  # v0.9.4
+tools = ["Read", "Write", "Edit", "Bash"]
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

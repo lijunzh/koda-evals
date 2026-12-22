@@ -1,0 +1,25 @@
+# As runs/claude-haiku-shell-search-edit.toml (38 of 40), with Claude Code's
+# whole default tool list instead of the wrapper's five: 24 tools cost koda
+# half its passes against four (runs/edit-locations-haiku-koda-four-tools.toml),
+# so the wrapper's short list may have flattered Claude Code. Subscription.
+#   ./target/release/koda-eval run runs/claude-haiku-own-tools-edit.toml
+#
+# Result, 20261222T153154Z: 40 of 40. A longer list doesn't hurt Haiku here, so
+# koda's loss is about what is in its list, not how long it is.
+name = "claude-haiku-own-tools-edit"
+tasks = ["behaviour-edit-locations"]
+repeats = 40
+jobs = 3
+memory = "none"
+wall_secs = 1800
+
+[[variants]]
+name = "claude-code"
+bin = "~/repo/koda-evals/.claude/worktrees/gate-new-tasks/bin/claude-as-koda"
+
+[[models]]
+name = "haiku"
+provider = "claude-subscription"    # ignored by the wrapper
+model = "haiku"
+engine = "claude-code-subscription"
+env = { CLAUDE_AS_KODA_TOOLS = "default" }

@@ -827,6 +827,7 @@ ref = "exp/auto-cargo-check"
 # name = "local-build"
 # bin = "~/repo/koda/target/release/koda"
 # args = ["-c", "goal_judge=evaluator"]        # extra `koda exec` flags
+# tools = ["Read", "Write", "Edit", "Bash"]     # offer only these built-in tools (koda only)
 # past_sessions = "none"                        # an arm; see below
 # earlier_trust = "auto"                        # earlier sessions may write; see below
 # driver = "serve"                              # graded session through koda serve; see below
@@ -1348,6 +1349,14 @@ What differs from a koda run (the wrapper's header has the detail):
   `CLAUDE_AS_KODA_MEMORY = "project"` in the model's `env`, the wrapper loads the
   project's `CLAUDE.md` and still nothing else: no auto memory, user settings or
   skills.
+- **Five tools and Grep and Glob, unless asked.** The wrapper names Read, Edit,
+  Write, Bash, Agent, Grep and Glob. Claude Code 2.1.346 has no Grep or Glob of
+  its own, and offers more besides. `CLAUDE_AS_KODA_SEARCH = "shell"` drops the
+  two, and `CLAUDE_AS_KODA_TOOLS = "default"` gives Claude Code its own list.
+  Use the second to compare it with koda as it ships: on
+  `behaviour-edit-locations` the choice moved Haiku's pass rate.
+  `CLAUDE_AS_KODA_SYSTEM_PROMPT_FILE` puts another system prompt in place of
+  Claude Code's, for an experiment's arm.
 - **`auto` and `safe` both run `dontAsk`,** so nothing can wait on a prompt.
   Bash is in Claude Code's OS sandbox (writes to the project, the cargo target
   directory and `~/.cargo`; network to crates.io only), and the file tools are

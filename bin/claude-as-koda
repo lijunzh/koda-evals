@@ -449,7 +449,15 @@ def main():
     if search not in ("", "shell"):
         print(f"claude-as-koda: unknown CLAUDE_AS_KODA_SEARCH {search!r}", file=sys.stderr)
         return 2
-    if search == "shell":
+    # `CLAUDE_AS_KODA_TOOLS=default`: Claude Code's own tool list instead of
+    # TOOLS. Permissions don't change, so `dontAsk` refuses what no rule allows.
+    own_tools = os.environ.get("CLAUDE_AS_KODA_TOOLS", "")
+    if own_tools not in ("", "default"):
+        print(f"claude-as-koda: unknown CLAUDE_AS_KODA_TOOLS {own_tools!r}", file=sys.stderr)
+        return 2
+    if own_tools:
+        print("claude-as-koda: Claude Code's own tool list", file=sys.stderr)
+    if search == "shell" or own_tools:
         print("claude-as-koda: no Grep or Glob, search through Bash", file=sys.stderr)
         use_shell_search()
 
@@ -518,7 +526,7 @@ def main():
             *isolation, "--disable-slash-commands",
             "--strict-mcp-config",
             "--permission-mode", permission,
-            "--tools", ",".join(TOOLS),
+            *([] if own_tools else ["--tools", ",".join(TOOLS)]),
             "--allowedTools", " ".join(rules),
             "--settings", sandbox_settings(env, extra)]
     if system_prompt:
