@@ -75,9 +75,10 @@ starts. Up to 2026-12-21 it was the repository's first commit, looked up
 after the run. For a run that leaves the start commit alone the two are the
 same commit, so saved rows compare as before. They differ in two cases: an
 agent that amends the start commit hid its change in the old base and is
-now counted; and one that deletes `.git` or makes it anew now ends in a
-`harness_error`, since the start commit is gone, where the old lookup took
-whatever first commit it found.
+now counted; and one that makes `.git` anew (deletes it and runs `git init`)
+now ends in a `harness_error`, since the start commit is gone, where the old
+lookup took the new repository's first commit. A deleted `.git` that stays
+deleted was an error before and still is.
 
 A kata about what a repository's history says (which commit is on which
 branch, what is tagged, what was merged) has one more:
