@@ -8,6 +8,8 @@
 //! records existed needs `koda-eval record` once. The hidden tests aren't
 //! rerun; their stored outcome stands, since the project they ran in is
 //! gone. A row whose verdict changes keeps the old one under `regraded`.
+//! A row also gets its `speed` from the record, so results saved before
+//! that figure existed gain it after `koda-eval record --force`.
 
 use std::path::Path;
 
@@ -99,6 +101,11 @@ fn regrade_row(dir: &Path, tasks: &[Task], row: &mut Value) -> Result<bool> {
     row["events"] = serde_json::to_value(&transcript.counts)?;
     if let Some(summary) = &transcript.summary {
         row["summary"] = summary.clone();
+    }
+    // From a record written since timing was kept; an older one says
+    // nothing, and the row keeps what it had.
+    if transcript.timing.is_some() {
+        row["speed"] = transcript.speed();
     }
     // The transcript's part of `behaviour`; what came from koda's log stays.
     if let (Some(row_b), Value::Object(fresh)) = (
