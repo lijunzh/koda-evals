@@ -18,7 +18,7 @@
 //! from the serve driver's own lines (`serve.rs`), `harness_step` {step,
 //! action, detail}, `harness_step_settled` {step} and
 //! `harness_step_changes` {step, changed}; plus the run summary, the protocol and koda version the stream opened
-//! with, and a count of every event type the agent sent. The names come from koda's protocol 1 and are
+//! with, what the speed figure is made of ([`Timing`]), and a count of every event type the agent sent. The names come from koda's protocol 1 and are
 //! now the harness's own, changed only by bumping [`RECORD_SCHEMA`].
 //!
 //! Capture reads three shapes. Protocol 2 is koda 0.7's client protocol, from
@@ -70,6 +70,130 @@ pub const EDIT_TOOLS: &[&str] = &["Edit", "Write"];
 
 /// Koda's tools that reach the user's other sessions (koda 0.8.3 on).
 pub const PAST_SESSION_TOOLS: &[&str] = &["SearchSessions", "ReadSession"];
+
+/// The least model time a speed figure is taken over. Below it a slow first
+/// token or one long answer moves the figure more than the machine does.
+pub const MIN_MODEL_MS: u64 = 30_000;
+
+/// What a run's speed figure is made of, for the main agent alone.
+///
+/// Model time is the main session's turns less the time its own tool calls
+/// were running, read from each call's `startedAtMs` and `completedAtMs`
+/// with overlapping calls counted once. Their `durationMs` can't be added
+/// up instead: calls made together run together, so eight sub-agents at once
+/// add up to several times the turn. A sub-agent's tokens and time are inside
+/// the main agent's call to it, so both stay out, and a run that delegated
+/// has the speed of its main agent.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Timing {
+    /// The main session's turns, added up (`turn/completed`, `durationMs`).
+    pub turn_ms: u64,
+    /// The part of them some tool call of the main agent was running.
+    pub tool_ms: u64,
+    /// Tokens the main agent wrote, reasoning included (`byAgent.main` of
+    /// the session's last `session/tokenUsage/updated`).
+    pub output_tokens: u64,
+}
+
+impl Timing {
+    /// The turns' time with no tool call of the main agent running: the
+    /// model reading the prompt and writing.
+    pub fn model_ms(self) -> u64 {
+        self.turn_ms.saturating_sub(self.tool_ms)
+    }
+
+    /// Tokens written per second of model time, to one decimal. `None` under
+    /// [`MIN_MODEL_MS`] of it, and for a run that wrote nothing.
+    pub fn tokens_per_sec(self) -> Option<f64> {
+        let ms = self.model_ms();
+        (ms >= MIN_MODEL_MS && self.output_tokens > 0)
+            .then(|| (self.output_tokens as f64 * 10_000.0 / ms as f64).round() / 10.0)
+    }
+
+    /// The row's `speed`.
+    pub fn to_json(self) -> Value {
+        json!({
+            "output_tokens": self.output_tokens,
+            "model_ms": self.model_ms(),
+            "tokens_per_sec": self.tokens_per_sec(),
+        })
+    }
+}
+
+/// Capture's running count for [`Timing`], over protocol 2's messages.
+#[derive(Debug, Default)]
+struct Clock {
+    turns: u64,
+    turn_ms: u64,
+    /// The main agent's tool calls still running, with when each started.
+    open: std::collections::HashMap<String, Option<u64>>,
+    /// The finished ones, as (start, end) in the stream's milliseconds.
+    spans: Vec<(u64, u64)>,
+    /// A turn or a tool call ended without saying how long it took.
+    untimed: bool,
+    output_tokens: Option<u64>,
+}
+
+impl Clock {
+    /// One message of the main session; `own_call` for a tool call the main
+    /// agent made itself.
+    fn note(&mut self, method: &str, p: &Value, own_call: bool) {
+        let item = &p["item"];
+        match method {
+            "turn/completed" => match p["turn"]["durationMs"].as_u64() {
+                Some(ms) => {
+                    self.turns += 1;
+                    self.turn_ms += ms;
+                }
+                None => self.untimed = true,
+            },
+            "session/tokenUsage/updated" => {
+                if let Some(n) = p["tokenUsage"]["byAgent"]["main"]["outputTokens"].as_u64() {
+                    self.output_tokens = Some(n);
+                }
+            }
+            "item/started" if own_call => {
+                let id = item["id"].as_str().unwrap_or("").to_string();
+                self.open.insert(id, p["startedAtMs"].as_u64());
+            }
+            "item/completed" if own_call => {
+                let end = p["completedAtMs"].as_u64();
+                let start = self
+                    .open
+                    .remove(item["id"].as_str().unwrap_or(""))
+                    .flatten()
+                    .or_else(|| end?.checked_sub(item["durationMs"].as_u64()?));
+                match (start, end) {
+                    (Some(start), Some(end)) if start <= end => self.spans.push((start, end)),
+                    _ => self.untimed = true,
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `None` unless the stream timed every turn and every tool call of the
+    /// main agent, left none running, and counted the main agent's tokens.
+    fn finish(mut self) -> Option<Timing> {
+        if self.turns == 0 || self.untimed || !self.open.is_empty() {
+            return None;
+        }
+        self.spans.sort_unstable();
+        let (mut tool_ms, mut covered) = (0, 0);
+        for (start, end) in self.spans {
+            let start = start.max(covered);
+            if end > start {
+                tool_ms += end - start;
+                covered = end;
+            }
+        }
+        Some(Timing {
+            turn_ms: self.turn_ms,
+            tool_ms,
+            output_tokens: self.output_tokens?,
+        })
+    }
+}
 
 /// A leading `cd <dir> &&`, which says nothing about what a command does.
 static LEADING_CD: LazyLock<Regex> =
@@ -150,6 +274,13 @@ pub struct Transcript {
     pub summary: Option<Value>,
     /// Count of every event type the agent sent, plus `unparsed_line`.
     pub counts: BTreeMap<String, u64>,
+    /// What the speed figure is made of. `None` when the stream doesn't time
+    /// its turns and tool calls (protocol 1, a run killed mid-turn), and in
+    /// a record saved before this was kept.
+    #[serde(default)]
+    pub timing: Option<Timing>,
+    #[serde(skip)]
+    clock: Clock,
     /// Protocol 2 tool calls with an approval request, until they complete.
     #[serde(skip)]
     asked: std::collections::HashSet<String>,
@@ -312,6 +443,7 @@ impl Transcript {
             }
             t.stream_len += 1;
         }
+        t.timing = std::mem::take(&mut t.clock).finish();
         t
     }
 
@@ -333,6 +465,10 @@ impl Transcript {
         }
         let other_session = session.is_some_and(|s| Some(s) != self.main_session.as_deref());
         let sub_agent = p["parentItemId"].is_string() || other_session;
+        if !other_session {
+            self.clock
+                .note(method, p, item["type"] == "toolCall" && !sub_agent);
+        }
         let event = match (method, item["type"].as_str()) {
             // A sub-agent's own turn, messages and usage: protocol 1 reported
             // only its tool calls, and its approvals and questions.
@@ -881,6 +1017,12 @@ impl Transcript {
             .count()
     }
 
+    /// The row's `speed`: the main agent's output tokens, its model time and
+    /// tokens per second ([`Timing`]); `null` when the record has no timing.
+    pub fn speed(&self) -> Value {
+        self.timing.map_or(Value::Null, |t| t.to_json())
+    }
+
     pub fn behaviour(&self, time_limit_hit: bool) -> Value {
         // A `compaction` with status `started` per attempt, and `completed`
         // with a `summary_tokens` for one that got a summary. Capture turned
@@ -1422,6 +1564,195 @@ not json
                 bash_read: 2,
             }
         );
+    }
+
+    /// A line of `koda exec --json`, as the speed figure's canned streams
+    /// are written: `params` in session `session`.
+    fn line(method: &str, session: &str, mut params: Value) -> String {
+        params["sessionId"] = session.into();
+        format!(
+            "{}\n",
+            json!({"jsonrpc": "2.0", "method": method, "params": params})
+        )
+    }
+
+    /// A tool call from `start` to `end`, reporting `duration_ms` itself.
+    fn call(session: &str, id: &str, tool: &str, start: u64, end: u64, duration_ms: u64) -> String {
+        let item = |status: &str, duration: Value| json!({"type": "toolCall", "id": id, "tool": tool, "arguments": {}, "status": status, "durationMs": duration});
+        line(
+            "item/started",
+            session,
+            json!({"item": item("inProgress", Value::Null), "startedAtMs": start}),
+        ) + &line(
+            "item/completed",
+            session,
+            json!({"item": item("completed", duration_ms.into()), "completedAtMs": end}),
+        )
+    }
+
+    /// The session's usage so far, per agent.
+    fn usage(session: &str, by_agent: &[(&str, u64)]) -> String {
+        let by_agent: serde_json::Map<String, Value> = by_agent
+            .iter()
+            .map(|(agent, tokens)| (agent.to_string(), json!({"outputTokens": tokens})))
+            .collect();
+        line(
+            "session/tokenUsage/updated",
+            session,
+            json!({"tokenUsage": {"byAgent": by_agent}}),
+        )
+    }
+
+    fn turn_completed(session: &str, duration_ms: u64, output_tokens: u64) -> String {
+        line(
+            "turn/completed",
+            session,
+            json!({"turn": {"status": "completed", "durationMs": duration_ms,
+                "usage": {"outputTokens": output_tokens}}}),
+        )
+    }
+
+    fn started(session: &str) -> String {
+        format!(
+            "{}\n",
+            json!({"jsonrpc": "2.0", "method": "session/started",
+                "params": {"kodaVersion": "0.9.4", "session": {"id": session}}})
+        )
+    }
+
+    /// A 100 s turn with 10 s and 20 s inside tool calls: 1,890 tokens over
+    /// the other 70 s.
+    #[test]
+    fn speed_is_output_tokens_over_the_turn_less_its_tool_calls() {
+        let stream = [
+            started("s"),
+            call("s", "a", "Read", 1_000, 11_000, 10_000),
+            usage("s", &[("main", 400)]),
+            call("s", "b", "Bash", 20_000, 40_000, 20_000),
+            usage("s", &[("main", 1_890)]),
+            turn_completed("s", 100_000, 1_890),
+        ]
+        .concat();
+        let t = Transcript::parse(&stream);
+        assert_eq!(
+            t.timing,
+            Some(Timing {
+                turn_ms: 100_000,
+                tool_ms: 30_000,
+                output_tokens: 1_890
+            })
+        );
+        assert_eq!(
+            t.speed(),
+            json!({"output_tokens": 1_890, "model_ms": 70_000, "tokens_per_sec": 27.0})
+        );
+        // The record keeps it, so a regrade and a report have it too.
+        let saved: Transcript = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+        assert_eq!(saved.timing, t.timing);
+    }
+
+    /// Three sub-agents at once, as koda reports them: each call's own
+    /// `durationMs`, 530 s together inside a 300 s turn. The calls ran over
+    /// the same 200 s, so the main agent had the other 100 s, and it wrote
+    /// 2,500 of the turn's 9,000 tokens.
+    #[test]
+    fn a_delegated_run_has_the_speed_of_its_main_agent() {
+        let durations = [150_000, 180_000, 200_000];
+        assert!(durations.iter().sum::<u64>() > 300_000);
+        let mut stream = started("s") + &usage("s", &[("main", 1_000)]);
+        for (i, _) in durations.iter().enumerate() {
+            let item = json!({"type": "toolCall", "id": format!("agent-{i}"), "tool": "InvokeAgent", "arguments": {}});
+            stream += &line(
+                "item/started",
+                "s",
+                json!({"item": item, "startedAtMs": 10_000}),
+            );
+        }
+        // One child, in a session of its own: its turn, its tool call and
+        // its tokens are not the main agent's.
+        stream += &call("child", "c", "Read", 20_000, 80_000, 60_000);
+        stream += &usage("child", &[("main", 2_200)]);
+        stream += &turn_completed("child", 150_000, 2_200);
+        for (i, duration) in durations.iter().enumerate() {
+            let item = json!({"type": "toolCall", "id": format!("agent-{i}"), "tool": "InvokeAgent",
+                "arguments": {}, "status": "completed", "output": "done", "durationMs": duration});
+            stream += &line(
+                "item/completed",
+                "s",
+                json!({"item": item, "completedAtMs": 210_000}),
+            );
+        }
+        stream += &usage("s", &[("main", 2_500), ("explore", 6_500)]);
+        stream += &turn_completed("s", 300_000, 9_000);
+        let t = Transcript::parse(&stream);
+        assert_eq!(
+            t.timing,
+            Some(Timing {
+                turn_ms: 300_000,
+                tool_ms: 200_000,
+                output_tokens: 2_500
+            })
+        );
+        assert_eq!(t.speed()["tokens_per_sec"], 25.0);
+        assert_eq!(t.behaviour(false)["delegations"], 3);
+    }
+
+    /// 20 s of model time is too little to take a speed from: the row says
+    /// how much there was and leaves the figure empty.
+    #[test]
+    fn a_short_run_has_no_speed_figure() {
+        let stream = [
+            started("s"),
+            call("s", "a", "Bash", 1_000, 6_000, 5_000),
+            usage("s", &[("main", 900)]),
+            turn_completed("s", 25_000, 900),
+        ]
+        .concat();
+        let t = Transcript::parse(&stream);
+        assert_eq!(
+            t.speed(),
+            json!({"output_tokens": 900, "model_ms": 20_000, "tokens_per_sec": null})
+        );
+        // At the limit there is one.
+        let at_limit = Timing {
+            turn_ms: MIN_MODEL_MS,
+            tool_ms: 0,
+            output_tokens: 900,
+        };
+        assert_eq!(at_limit.tokens_per_sec(), Some(30.0));
+    }
+
+    /// No figure from a stream that doesn't time the run: a wrapper's
+    /// protocol 1, a run killed with a tool call still running, or one whose
+    /// turn never ended. A record from before timing was kept loads without.
+    #[test]
+    fn a_stream_that_times_nothing_gives_no_speed() {
+        assert_eq!(Transcript::parse(SAMPLE_V1).speed(), Value::Null);
+        let item = json!({"type": "toolCall", "id": "a", "tool": "Bash", "arguments": {}});
+        let left_running = [
+            started("s"),
+            usage("s", &[("main", 2_000)]),
+            line(
+                "item/started",
+                "s",
+                json!({"item": item, "startedAtMs": 1_000}),
+            ),
+            turn_completed("s", 90_000, 2_000),
+        ]
+        .concat();
+        assert_eq!(Transcript::parse(&left_running).timing, None);
+        let no_turn_end = started("s") + &usage("s", &[("main", 2_000)]);
+        assert_eq!(Transcript::parse(&no_turn_end).timing, None);
+
+        // What a real koda wrote has every part, though that run was short.
+        let captured = Transcript::parse(CAPTURED_08);
+        let timing = captured.timing.expect("koda 0.8's stream times the run");
+        assert!(timing.output_tokens > 0 && timing.tool_ms <= timing.turn_ms);
+        assert_eq!(timing.tokens_per_sec(), None);
+        let mut saved = serde_json::to_value(&captured).unwrap();
+        saved.as_object_mut().unwrap().remove("timing");
+        let old: Transcript = serde_json::from_value(saved).unwrap();
+        assert_eq!(old.speed(), Value::Null);
     }
 
     #[test]

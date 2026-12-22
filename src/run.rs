@@ -1,7 +1,8 @@
 //! Run files (`runs/<name>.toml`) and the runner.
 //!
 //! A run is every task × variant × model × repeat, one at a time by default
-//! or several at once, from the run file's `jobs` or `--jobs N`. Each one gets a fresh project and a fresh koda config
+//! or several at once, from the run file's `jobs` or `--jobs N`, in the
+//! run file's `order` ([`Order`]). Each one gets a fresh project and a fresh koda config
 //! directory, runs `koda exec … --json` under a
 //! wall-clock limit, and then the task's hidden tests decide pass or fail.
 //! Runs share nothing and find nothing of each other: each works in a
@@ -74,12 +75,68 @@ pub struct RunFile {
     /// report are contended above 1.
     #[serde(default)]
     pub jobs: Option<usize>,
+    /// Which of a task's runs goes first (see [`Order`]).
+    #[serde(default)]
+    pub order: Order,
     pub variants: Vec<Variant>,
     pub models: Vec<Model>,
 }
 
 fn one() -> u32 {
     1
+}
+
+/// The order a task's runs execute in. Tasks always go one after another;
+/// this is the order within each.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Order {
+    /// Every repeat of one variant and model before the next one's: with
+    /// two variants and three repeats, `a a a b b b`. A slow hour on the
+    /// machine lands on one variant.
+    #[default]
+    Grouped,
+    /// Repeat 1 of every variant and model before repeat 2 of any:
+    /// `a b a b a b`. Whatever slows the machine for a while slows every
+    /// variant alike, so their times compare.
+    Interleaved,
+}
+
+impl Order {
+    /// The run file's word for it, as `meta.json` records it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Order::Grouped => "grouped",
+            Order::Interleaved => "interleaved",
+        }
+    }
+
+    /// One task's runs in the order they execute, each as (variant, model,
+    /// repeat): positions in the run file's lists, and the repeat from 1.
+    fn of_task(self, variants: usize, models: usize, repeats: u32) -> Vec<(usize, usize, u32)> {
+        let mut runs = Vec::new();
+        match self {
+            Order::Grouped => {
+                for variant in 0..variants {
+                    for model in 0..models {
+                        for repeat in 1..=repeats {
+                            runs.push((variant, model, repeat));
+                        }
+                    }
+                }
+            }
+            Order::Interleaved => {
+                for repeat in 1..=repeats {
+                    for variant in 0..variants {
+                        for model in 0..models {
+                            runs.push((variant, model, repeat));
+                        }
+                    }
+                }
+            }
+        }
+        runs
+    }
 }
 
 /// The run file's `memory`, read: what the projects get, and the label the
@@ -472,6 +529,7 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
         // with rustup's default.
         "rustc": command_line(Command::new("rustc").arg("--version").current_dir(util::home())).ok(),
         "jobs": concurrency,
+        "order": run.order.label(),
         "memory": memory_label,
         // The pinned file itself, since it can change after the run.
         "memory_text": match &memory {
@@ -496,36 +554,37 @@ pub fn run(run_path: &Path, opts: &Options) -> Result<PathBuf> {
     }
     let mut results = File::create(out.join("results.jsonl"))?;
 
-    // Every run, in the order a sequential pass would take them.
+    // Every run, in the order a sequential pass would take them: task by
+    // task, and within a task as the run file's `order` says.
     let mut jobs = Vec::new();
     for task in &tasks {
-        for variant in &variants {
-            for model in &run.models {
-                for repeat in 1..=run.repeats {
-                    let slot = format!("{}.{}.r{repeat}", variant.name, model.name);
-                    let art = out.join(task.id()).join(&slot);
-                    std::fs::create_dir_all(&art)?;
-                    let work = apart.join(util::unguessable());
-                    let side = apart.join(util::unguessable());
-                    jobs.push(Job {
-                        n: jobs.len() + 1,
-                        task,
-                        variant,
-                        model,
-                        repeat,
-                        slot,
-                        art,
-                        work,
-                        side,
-                        off_limits: &off_limits,
-                        wall_secs: run.wall_secs.unwrap_or(task.spec.limits.wall_secs),
-                        trust: run.trust.as_deref().unwrap_or(&task.spec.run.trust),
-                        memory: &memory,
-                        memory_label: &memory_label,
-                        concurrency,
-                    });
-                }
-            }
+        for (variant, model, repeat) in
+            run.order
+                .of_task(variants.len(), run.models.len(), run.repeats)
+        {
+            let (variant, model) = (&variants[variant], &run.models[model]);
+            let slot = format!("{}.{}.r{repeat}", variant.name, model.name);
+            let art = out.join(task.id()).join(&slot);
+            std::fs::create_dir_all(&art)?;
+            let work = apart.join(util::unguessable());
+            let side = apart.join(util::unguessable());
+            jobs.push(Job {
+                n: jobs.len() + 1,
+                task,
+                variant,
+                model,
+                repeat,
+                slot,
+                art,
+                work,
+                side,
+                off_limits: &off_limits,
+                wall_secs: run.wall_secs.unwrap_or(task.spec.limits.wall_secs),
+                trust: run.trust.as_deref().unwrap_or(&task.spec.run.trust),
+                memory: &memory,
+                memory_label: &memory_label,
+                concurrency,
+            });
         }
     }
     let total = jobs.len();
@@ -1324,6 +1383,7 @@ impl RunOne<'_> {
             "behaviour": self.behaviour(&transcript, &agent),
             "summary": transcript.summary.clone().or_else(|| summary_from_db(self.art, &earlier_ids)),
             "events": transcript.counts,
+            "speed": transcript.speed(),
             "diff": diff,
             "check": check,
         });
@@ -1939,6 +1999,82 @@ provider = "anthropic"
         assert_eq!(parse("jobs = 3").jobs, Some(3));
         validate(&parse("jobs = 3")).unwrap();
         assert!(validate(&parse("jobs = 0")).is_err());
+    }
+
+    /// Two variants, three repeats: grouped runs one variant out before
+    /// the other starts; interleaved alternates them run by run.
+    #[test]
+    fn interleaved_order_alternates_the_variants_repeat_by_repeat() {
+        let names = |order: Order, models: usize| -> Vec<String> {
+            order
+                .of_task(2, models, 3)
+                .into_iter()
+                .map(|(variant, model, repeat)| {
+                    format!(
+                        "{}{}r{repeat}",
+                        ["control", "slim"][variant],
+                        ["", "+m2"][model]
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            names(Order::Grouped, 1),
+            [
+                "controlr1",
+                "controlr2",
+                "controlr3",
+                "slimr1",
+                "slimr2",
+                "slimr3"
+            ]
+        );
+        assert_eq!(
+            names(Order::Interleaved, 1),
+            [
+                "controlr1",
+                "slimr1",
+                "controlr2",
+                "slimr2",
+                "controlr3",
+                "slimr3"
+            ]
+        );
+        // With two models, repeat 1 of every variant and model still comes
+        // before repeat 2 of any, and both orders hold the same runs.
+        let interleaved = names(Order::Interleaved, 2);
+        assert_eq!(
+            interleaved[..4],
+            ["controlr1", "control+m2r1", "slimr1", "slim+m2r1"]
+        );
+        let mut grouped = names(Order::Grouped, 2);
+        let mut same = interleaved.clone();
+        grouped.sort();
+        same.sort();
+        assert_eq!(grouped, same);
+    }
+
+    #[test]
+    fn run_file_order_is_grouped_unless_it_says_interleaved() {
+        let parse = |order: &str| {
+            toml::from_str::<RunFile>(&format!(
+                r#"
+name = "x"
+{order}
+[[variants]]
+name = "main"
+[[models]]
+name = "m"
+provider = "anthropic"
+"#
+            ))
+        };
+        assert_eq!(parse("").unwrap().order, Order::Grouped);
+        assert_eq!(parse(r#"order = "grouped""#).unwrap().order, Order::Grouped);
+        let interleaved = parse(r#"order = "interleaved""#).unwrap().order;
+        assert_eq!(interleaved, Order::Interleaved);
+        assert_eq!(interleaved.label(), "interleaved");
+        assert!(parse(r#"order = "shuffled""#).is_err());
     }
 
     #[test]

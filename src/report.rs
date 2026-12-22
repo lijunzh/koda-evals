@@ -6,6 +6,8 @@
 //! delegated, and mean wall time. Then the tasks where variants disagree,
 //! and a per-task grid, grouped by cluster, with the behaviour signals
 //! that explain a failure (compactions, Edit rejections, time-limit hits).
+//! Model speed gives each model's median tokens per second and the runs
+//! well under it, whose times may have been taken on a busy machine.
 //! Runs of tasks that start with earlier sessions get a table of their
 //! own: per variant, the ways what those sessions were told could have
 //! reached the graded one (a search, a file), beside the passes.
@@ -26,6 +28,7 @@ struct Row {
     task: String,
     variant: String,
     model: String,
+    repeat: Option<u64>,
     /// `None` when the harness itself failed, so the row counts for nothing.
     pass: Option<bool>,
     tokens: Option<u64>,
@@ -35,6 +38,9 @@ struct Row {
     /// Calls to a delegation tool, top level only.
     delegations: u64,
     wall_ms: Option<u64>,
+    /// Tokens the main agent wrote per second of model time (the row's
+    /// `speed`); `None` for a short run and where the stream timed nothing.
+    tokens_per_sec: Option<f64>,
     /// The task's cluster, from the row's `config`; `None` on rows written
     /// before the configuration identity existed.
     cluster: Option<String>,
@@ -169,11 +175,13 @@ fn parse_rows(text: &str, dir: Option<&Path>) -> Result<Vec<Row>> {
             task: v["task"].as_str().unwrap_or("?").to_string(),
             variant: v["variant"].as_str().unwrap_or("?").to_string(),
             model: v["model"].as_str().unwrap_or("?").to_string(),
+            repeat: v["repeat"].as_u64(),
             pass: v["pass"].as_bool(),
             tokens,
             main_tokens,
             delegations,
             wall_ms: v["agent"]["wall_ms"].as_u64(),
+            tokens_per_sec: v["speed"]["tokens_per_sec"].as_f64(),
             cluster: config["cluster"]
                 .as_str()
                 .filter(|c| !c.is_empty())
@@ -205,7 +213,7 @@ fn parse_rows(text: &str, dir: Option<&Path>) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
-/// Fill the trouble signals a row lacks from its artifacts (`koda.log`,
+/// Fill the trouble signals and the speed a row lacks from its artifacts (`koda.log`,
 /// `record.json`), so an old results directory reports like a new one.
 /// A field the row has, even a `null`, is kept; `results.jsonl` is not
 /// rewritten.
@@ -227,6 +235,9 @@ fn backfill(row: &mut Value, dir: &Path) {
             transcript.edits_attempted().into(),
         );
         found.insert("tool_use".into(), serde_json::json!(transcript.tool_use()));
+        if row.get("speed").is_none() && transcript.timing.is_some() {
+            row["speed"] = transcript.speed();
+        }
     }
     if let Some(behaviour) = row["behaviour"].as_object_mut() {
         for (key, value) in found {
@@ -475,6 +486,79 @@ fn cost_cell(rows: &[Row], task: &str, variant: &str, model: &str) -> String {
     } else {
         format!("{} · {}", fmt_num(tokens), fmt_secs(wall))
     }
+}
+
+/// How far under its model's median a run's speed is before the report
+/// marks it.
+const SLOW_BELOW: f64 = 0.25;
+
+/// The middle value; the mean of the middle two of an even count.
+fn median(mut values: Vec<f64>) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    let mid = values.len() / 2;
+    match values.len() {
+        0 => None,
+        n if n % 2 == 1 => Some(values[mid]),
+        _ => Some((values[mid - 1] + values[mid]) / 2.0),
+    }
+}
+
+/// The model-speed section: per model, the median tokens per second over
+/// its runs that have a figure, then each run more than [`SLOW_BELOW`]
+/// under its model's median. `None` when no row has a figure.
+fn speed_section(rows: &[Row], models: &[&str]) -> Option<String> {
+    let mut table = String::new();
+    let mut marked = String::new();
+    for model in models {
+        let mine: Vec<(&Row, f64)> = rows
+            .iter()
+            .filter(|r| r.model == *model)
+            .filter_map(|r| Some((r, r.tokens_per_sec?)))
+            .collect();
+        let Some(median) = median(mine.iter().map(|(_, speed)| *speed).collect()) else {
+            continue;
+        };
+        let slow: Vec<&(&Row, f64)> = mine
+            .iter()
+            .filter(|(_, speed)| *speed < median * (1.0 - SLOW_BELOW))
+            .collect();
+        let _ = writeln!(
+            table,
+            "| {model} | {median:.1} | {}/{} | {} |",
+            mine.len(),
+            rows.iter().filter(|r| r.model == *model).count(),
+            slow.len()
+        );
+        for (r, speed) in slow {
+            let _ = writeln!(
+                marked,
+                "| {} | {} | {model} | {} | {speed:.1} | {:.0}% |",
+                r.task,
+                r.variant,
+                r.repeat.map_or_else(|| "-".to_string(), |n| n.to_string()),
+                100.0 * (1.0 - speed / median)
+            );
+        }
+    }
+    if table.is_empty() {
+        return None;
+    }
+    let mut out = format!(
+        "| model | median tokens/s | runs with a figure | marked |\n|---|---|---|---|\n{table}"
+    );
+    if !marked.is_empty() {
+        let _ = write!(
+            out,
+            "\n| marked run | variant | model | repeat | tokens/s | under the median |\n|---|---|---|---|---|---|\n{marked}"
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\nTokens the main agent wrote per second of model time: its turns less the time its tool calls were running, a sub-agent's work among them. A run with under {} s of model time has no figure. A run more than {:.0}% under its model's median is marked: its time may be contended, and its pass or fail still stands.",
+        crate::transcript::MIN_MODEL_MS / 1000,
+        100.0 * SLOW_BELOW
+    );
+    Some(out)
 }
 
 /// `k (p%)` of `n`; `-` with nothing to divide by.
@@ -877,6 +961,12 @@ fn render(rows: &[Row], meta: &Value, dir_name: &str) -> String {
         "\nEach cell is the mean over that task's runs: tokens (prompt + completion, cache reads excluded, cache writes counted) · wall time."
     );
 
+    // Whether the times above were taken on a quiet machine: a run well
+    // under its model's usual speed had company.
+    if let Some(section) = speed_section(rows, &models) {
+        let _ = write!(out, "\n## Model speed\n\n{section}");
+    }
+
     // Tasks that start with earlier sessions: how what those were told
     // could have reached the graded session, so a pass is read for what it
     // shows.
@@ -978,11 +1068,13 @@ mod tests {
             task: task.into(),
             variant: variant.into(),
             model: "m".into(),
+            repeat: None,
             pass,
             tokens: Some(tokens),
             main_tokens: Some(tokens),
             delegations: 0,
             wall_ms: Some(60_000),
+            tokens_per_sec: None,
             cluster: None,
             config: Config::default(),
             compactions: None,
@@ -1167,6 +1259,56 @@ mod tests {
         assert!(md.contains("| **split** | koda 0/3 · peer 3/3 |"), "{md}");
         assert!(md.contains("| partial | koda 1/3 · peer 3/3 |"), "{md}");
         assert!(md.contains("went all or nothing"), "{md}");
+    }
+
+    /// Each model's median, and the runs more than a quarter under it: a
+    /// run at exactly 75% isn't marked, and a model's runs are held against
+    /// its own median, not another's.
+    #[test]
+    fn model_speed_gives_the_median_and_marks_the_slow_runs() {
+        let row = |task: &str, variant: &str, model: &str, repeat: u64, speed: Value| {
+            json!({"task": task, "variant": variant, "model": model, "repeat": repeat,
+                "pass": false, "speed": {"output_tokens": 3000, "model_ms": 100_000, "tokens_per_sec": speed}})
+            .to_string()
+        };
+        let text = [
+            row("a", "control", "local", 1, json!(28.0)),
+            row("a", "slim", "local", 1, json!(27.5)),
+            row("a", "control", "local", 2, json!(27.0)),
+            // Under 75% of the median of 27: marked. Exactly 75%: not.
+            row("a", "slim", "local", 2, json!(18.9)),
+            row("b", "control", "local", 1, json!(20.25)),
+            // Too short for a figure, and a row from before there was one.
+            row("b", "slim", "local", 1, Value::Null),
+            json!({"task": "b", "variant": "slim", "model": "local", "repeat": 2, "pass": true})
+                .to_string(),
+            // Another model is far faster; none of its runs is slow for it.
+            row("a", "control", "api", 1, json!(150.0)),
+            row("a", "slim", "api", 1, json!(140.0)),
+        ]
+        .join("\n");
+        let rows = parse_rows(&text, None).unwrap();
+        let md = render(&rows, &Value::Null, "x");
+        assert!(md.contains("## Model speed"), "{md}");
+        assert!(md.contains("| local | 27.0 | 5/7 | 1 |"), "{md}");
+        assert!(md.contains("| api | 145.0 | 2/2 | 0 |"), "{md}");
+        assert!(md.contains("| a | slim | local | 2 | 18.9 | 30% |"), "{md}");
+        assert!(!md.contains("| b | control | local | 1 |"), "{md}");
+        assert!(
+            md.contains("its time may be contended, and its pass or fail still stands"),
+            "{md}"
+        );
+    }
+
+    /// Rows with no figure, as every results directory from before it was
+    /// kept: the report is as it was.
+    #[test]
+    fn a_report_without_speed_figures_has_no_speed_section() {
+        let rows = vec![row("a", "v", Some(true), 100)];
+        assert!(!render(&rows, &Value::Null, "x").contains("Model speed"));
+        assert_eq!(median(vec![]), None);
+        assert_eq!(median(vec![3.0, 1.0, 2.0]), Some(2.0));
+        assert_eq!(median(vec![4.0, 1.0, 2.0, 3.0]), Some(2.5));
     }
 
     #[test]

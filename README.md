@@ -724,6 +724,7 @@ and the repeats:
 name = "local-smoke"
 tags = ["kata"]
 repeats = 3
+# order = "interleaved"             # alternate the variants run by run; see below
 memory = "memory/rust-project.md"   # the project's CLAUDE.md; see below
 
 [[variants]]
@@ -788,6 +789,16 @@ prompts did worse: two 35K requests gained nothing, and four overflowed the
 shared 131K cache and all failed. Each request runs at half speed or less,
 and a run of long tasks would keep hitting the cache limit. An API model is
 different: `jobs = 3` cut a Haiku pass from 17 minutes to 7.
+
+**`order`** sets which of a task's runs goes first. Tasks always run one
+after another. Within a task the default, `"grouped"`, runs every repeat of
+one variant and model before the next one's, so two variants at three repeats
+run `a a a b b b`. `order = "interleaved"` runs repeat 1 of every variant and
+model before repeat 2 of any: `a b a b a b`. Use it when the comparison is of
+times. A machine that is busy for an hour then slows both variants alike,
+where grouped it would slow one. The rows, the artifacts and the report are
+the same either way, and `meta.json` records the order the run used. With
+`jobs` above 1 it is the order runs start in.
 
 **The suite is the `suite` tag:** 36 tasks, what `runs/haiku-suite.toml` and
 `runs/ornith-suite-128k.toml` select. Measurement tasks don't carry it, and a
@@ -1507,6 +1518,19 @@ Results go to `results/<run>/<timestamp>/` (gitignored):
     (that time as a fraction of `agent.wall_ms`) and `summary_chars_max`
     (the largest `summary_chars` on a `compaction` line). A signal the log
     can't give, such as a log from before koda wrote these lines, is `null`.
+  - `speed`, how fast the model wrote, as a check on the machine rather
+    than the agent: `output_tokens` (the main agent's, reasoning included),
+    `model_ms` (its turns less the time its tool calls were running) and
+    `tokens_per_sec`, the first over the second. Tool time is read from each
+    call's start and end in the stream, with calls that ran together counted
+    once: their own durations can't be added up, since sub-agents started
+    together overlap and add up to more than the turn. A sub-agent's tokens
+    and time are inside the call that started it, so a run that delegated
+    has the speed of its main agent. `tokens_per_sec` is `null` under 30 s
+    of model time, where the figure is noise, and the whole field is `null`
+    when the stream doesn't time the run: a peer wrapper's, or a run killed
+    mid-turn. The time includes the model reading its prompt, so a run that
+    wrote little reads lower than one that wrote a lot.
   - `check`: `hidden` (exit, hidden tests passed and failed, compile
     error, output tail) and `transcript` (each predicate's verdict); either
     is `null` when the task doesn't have that part.
@@ -1537,7 +1561,7 @@ what checks use as `record.json`, in the harness's own format with its own
 schema version: tool calls with their arguments, outcomes and position in
 the stream, approvals, blocked actions, questions, compactions, loop-guard
 stops, turn ends, the run summary, the protocol and koda release the stream
-opened with, and a count of every event type. Regrading and reports read the record alone, so a run
+opened with, the turn and tool time behind the row's `speed`, and a count of every event type. Regrading and reports read the record alone, so a run
 saved under an older koda protocol grades the same as a new one, and a new
 protocol changes only the capture code in `src/transcript.rs`. Codex's
 `rollout-trace` crate does the same. The record keeps each event's position,
@@ -1551,7 +1575,7 @@ picks the reader. The peer wrappers write protocol 1, so that reader stays
 when koda moves on, and an archived run from any of those protocols can be
 recorded after it's unpacked.
 - `meta.json`: the run file, each koda binary's `--version`, ref and commit,
-  and `rustc --version`.
+  `jobs`, the `order` the runs went in, and `rustc --version`.
 - `report.md`: the report below.
 
 ## The report
@@ -1612,6 +1636,15 @@ ones, and what share of Bash calls were searches (`grep`, `rg`) or reads
 variant and model. When pass rates are saturated, cost is where a change, a
 model or another agent still shows a difference.
 
+**Model speed** says whether the times can be trusted. Per model it gives
+the median of the rows' `speed.tokens_per_sec` over the pass, and it lists
+every run more than 25% under its model's median. A listed run's time may be
+contended: something else was using the machine, or the provider was slow.
+Its pass or fail still stands. A run under 30 s of model time has no figure
+and can't be listed. On a quiet local pass a run or two can still be listed,
+since a run that wrote little reads low: of 20 runs saved on 2026-12-06, one
+was. The section is left out when no row has a figure.
+
 A `-` means the log has nothing to say. `report` fills these from a row's
 own artifacts when `results.jsonl` predates them, so old result
 directories show the same columns (`results.jsonl` is not rewritten). Raw
@@ -1642,6 +1675,14 @@ the new transcript, `cargo run -- record <dir> --force`, and regrade.
 A results directory saved before records existed gets them once with
 `cargo run -- record <dir>`; `regrade` names that command when a record is
 missing.
+
+Results saved before rows had `speed` get it from their transcripts in two
+steps. `cargo run -- record <dir> --force` writes each record again, now
+with the run's timing, and `report` then shows Model speed without changing
+`results.jsonl`. `regrade` writes `speed` into the rows, and grades them
+against the tasks' current checks as it always does, so use it only where a
+changed verdict is wanted too. Koda's stream has timed its tool calls since
+0.7.0; a run from before that, or through a peer's wrapper, gets no figure.
 
 ## Tests
 
