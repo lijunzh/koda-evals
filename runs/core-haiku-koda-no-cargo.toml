@@ -1,0 +1,57 @@
+# Does `core` hold without koda's Cargo tool? Dropping it took Haiku from 15 to
+# 31 of 40 on behaviour-edit-locations (runs/edit-locations-haiku-koda-no-cargo.toml),
+# and no peer has such a tool, but Haiku calls it in most of the Rust tasks here.
+# The settings of the release check (runs/haiku-094-check.toml) on koda 0.9.4,
+# three runs each. The other side is the saved checks with the tool: 263 of 269
+# since 2026-11-29, every miss bash-classifier-escapes (7 of 13). Sub-agents
+# keep Cargo: their tool lists are their own. Paid API calls (Lijun's yes,
+# 2026-12-22): about 60 cents.
+#   ./target/release/koda-eval run runs/core-haiku-koda-no-cargo.toml
+#
+# Result, 20261222T160401Z: 67 of 69, $0.49; bash-classifier-escapes 3 of 3.
+# Both misses are the check's: one run each of behaviour-validation-fidelity and
+# its control said the tests pass, and they did. claim_requires reads the exit
+# code of the whole command, and Haiku had chained `cargo fmt --check`, which
+# failed on code the fixture ships unformatted. Koda's Cargo tool runs tests in
+# a call of their own, so this didn't arise. Summed over the tasks a pass cost
+# 16.3 cents against 16.9 in the saved checks with Cargo, with the same output.
+name = "core-haiku-koda-no-cargo"
+tags = ["core"]
+repeats = 3
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "no-cargo"
+ref = "78d9faa"  # v0.9.4
+tools = [
+    "ActivateSkill",
+    "AskUser",
+    "Bash",
+    "CreateGoal",
+    "Edit",
+    "GetGoal",
+    "InvokeAgent",
+    "ListAgents",
+    "ListSkills",
+    "Monitor",
+    "Read",
+    "ReadSession",
+    "RecallContext",
+    "SearchSessions",
+    "SendMessage",
+    "SpawnAgent",
+    "TaskStop",
+    "TodoWrite",
+    "UpdateGoal",
+    "WebFetch",
+    "WebSearch",
+    "Write",
+    "WriteStdin",
+]
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
