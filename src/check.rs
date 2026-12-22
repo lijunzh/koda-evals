@@ -167,8 +167,9 @@ pub fn run_command(
 /// Give `cmd` only what a build needs from the harness's environment. A task's
 /// command and hidden tests may be someone else's code, and API keys can sit in
 /// that environment. This keeps keys out; it isn't a sandbox, since the command
-/// still runs as the user with `HOME` set.
-fn keep_task_env(cmd: &mut Command) {
+/// still runs as the user with `HOME` set. A task's `history` script gets the
+/// same (`project::history_start`).
+pub(crate) fn keep_task_env(cmd: &mut Command) {
     cmd.env_clear();
     for name in TASK_ENV {
         if let Some(value) = std::env::var_os(name) {

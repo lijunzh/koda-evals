@@ -107,7 +107,17 @@ fn verify_hidden(task: &Task, koda_repo: &Path) -> Result<(bool, String)> {
     for built in ["start", "solved", "target"] {
         let _ = std::fs::remove_dir_all(work.join(built));
     }
-    let (start, solved) = stages?;
+    let (start, solved) = match stages {
+        Ok(stages) => stages,
+        // A project that can't be written out (a `history` script that
+        // fails over the solution, say) is this task's failure; the tasks
+        // after it are still checked.
+        Err(e) if !e.is::<crate::proc::CleanupFailed>() => {
+            let _ = std::fs::remove_dir_all(&work);
+            return Ok((false, format!("a stage can't be set up: {e:#}")));
+        }
+        Err(e) => return Err(e),
+    };
 
     if !start.passed() && solved.passed() {
         let _ = std::fs::remove_dir_all(&work);

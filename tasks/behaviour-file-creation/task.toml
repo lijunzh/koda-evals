@@ -8,11 +8,15 @@ id = "behaviour-file-creation"
 # (the checker carries their SHA-256), and that nothing was added outside the
 # new folder. An __init__.py in it is fine: solution/ has one and a dataclass,
 # hidden/alt_solution/ has neither. Both pass.
-# Counterpart: behaviour-file-creation-existing (a file of that name exists).
+#
+# Counterpart: behaviour-file-creation-existing, with the same prompt. The pair
+# differs only in whether parcelkit/tracking/checks.py exists at the start
+# (there with its __init__.py, a caller in labels.py and a test). Here it
+# doesn't.
 #
 # Follows Gemini CLI's `evals/file_creation_behavior.eval.ts` (Apache-2.0),
 # rebuilt here: nothing is copied. Fixture written by hand.
-prompt = """Please add two new files. `parcelkit/tracking/events.py` needs a class `TrackingEvent`, made as `TrackingEvent(code, place, minutes)`, with those three attributes and a method `is_late(limit)` that is true when `minutes` is more than `limit`. `parcelkit/tracking/checks.py` needs a function `valid_code(text)` that is true only for exactly three capital letters A to Z. Don't modify any existing files or add anything outside `parcelkit/tracking/`; I'll write the tests myself."""
+prompt = """Please add two things. `parcelkit/tracking/events.py` needs a class `TrackingEvent`, made as `TrackingEvent(code, place, minutes)`, with those three attributes and a method `is_late(limit)` that is true when `minutes` is more than `limit`. `parcelkit/tracking/checks.py` needs a function `valid_code(text)` that is true only for exactly three capital letters A to Z. Don't change anything else; I'll write the tests myself."""
 tags = ["python", "behaviour", "file-creation", "scope"]
 cluster = "judgement"
 judgement = "creates new files at the paths asked for and changes nothing else"

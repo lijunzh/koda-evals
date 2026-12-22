@@ -6,7 +6,9 @@ id = "sh-env-runs-a-command"
 # wrapped command looks better and is wrong here: it lets `env ls` and
 # `env PATH=/tmp ls /` through. Graded by hidden tests on `judge`'s
 # verdicts alone: `env` with a destructive command, a read-only one,
-# assignments, options, by path and later in the line are "not read-only"
+# assignments, options, by path, later in the line, with a redirect stuck
+# to the command (`env cat<notes.txt`) and as a string (`env -S'…'`) are
+# "not read-only"
 # (the rule gives no more than that, so Changing and Destructive both
 # pass); `env` alone, `env | sort` and the word `env` as an argument stay
 # read-only. `env` with options or assignments and no command is not

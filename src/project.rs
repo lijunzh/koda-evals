@@ -147,36 +147,66 @@ fn commit_start(dest: &Path) -> Result<()> {
 /// which branch, what is tagged, what was merged.
 ///
 /// The script (`python3 -I <script>`) runs in `dest`, an empty repository
-/// holding the project's files, none committed. It makes every commit,
-/// branch and tag, with its own authors and dates, and must leave the files
-/// it found committed at `HEAD` with nothing uncommitted: what the agent
-/// starts from is then the task's fixture, as for any other task. Git reads
-/// no global or system config while it runs, so a commit can't depend on
-/// the machine. The run's diff is taken against `HEAD` as the script left
-/// it ([`head`], [`capture_diff_since`]), not against the first commit.
+/// holding the project's files, none committed or staged. It makes every
+/// commit, branch and tag, with its own authors and dates, and must end on a
+/// branch whose `HEAD` holds exactly the files it found, with nothing
+/// uncommitted: what the agent starts from is then the task's fixture, as
+/// for any other task. That is checked here, tree against tree.
+///
+/// The script is the task author's code, run on the host like a check
+/// command, so it gets the same environment allowlist ([`keep_task_env`]:
+/// no API key reaches it) and a time limit. Git reads no global or system
+/// config while it runs and the time zone is UTC, so a commit can't depend
+/// on the machine. The run's diff is taken against `HEAD` as the script
+/// left it ([`head`], [`capture_diff_since`]), not against the first commit.
+///
+/// [`keep_task_env`]: crate::check::keep_task_env
 fn history_start(dest: &Path, script: &Path) -> Result<()> {
     init_repo(dest)?;
     // It runs in the project, so a path relative to the eval repo is lost.
     let script = &script
         .canonicalize()
         .with_context(|| format!("find {}", script.display()))?;
-    let out = Command::new("python3")
-        .arg("-I")
+    // The files as the script finds them, as a tree to hold `HEAD` to.
+    git(dest, &["add", "-A"])?;
+    let given = git(dest, &["write-tree"])?;
+    git(dest, &["read-tree", "--empty"])?;
+
+    let log = dest.join(".git").join("history.log");
+    let out = File::create(&log)?;
+    let mut cmd = Command::new("python3");
+    crate::check::keep_task_env(&mut cmd);
+    cmd.arg("-I")
         .arg(script)
         .current_dir(dest)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("TZ", "UTC")
         .stdin(Stdio::null())
-        .output()
+        .stdout(out.try_clone()?)
+        .stderr(out);
+    let done = crate::proc::run_with_limit(&mut cmd, HISTORY_LIMIT)
         .with_context(|| format!("run {}", script.display()))?;
-    if !out.status.success() {
+    let said = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).into_owned();
+    let _ = std::fs::remove_file(&log);
+    if done.timed_out {
+        bail!(
+            "history script {} ran past its {} s limit",
+            script.display(),
+            HISTORY_LIMIT.as_secs()
+        );
+    }
+    if done.exit != Some(0) {
         bail!(
             "history script {} failed: {}",
             script.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            said.trim()
         );
     }
+
     head(dest).with_context(|| format!("{} made no commit", script.display()))?;
+    git(dest, &["symbolic-ref", "-q", "HEAD"])
+        .with_context(|| format!("{} did not end on a branch", script.display()))?;
     let left = git(dest, &["status", "--porcelain"])?;
     if !left.trim().is_empty() {
         bail!(
@@ -185,8 +215,17 @@ fn history_start(dest: &Path, script: &Path) -> Result<()> {
             left.trim_end()
         );
     }
+    if git(dest, &["rev-parse", "HEAD^{tree}"])? != given {
+        bail!(
+            "history script {} ended on a commit that doesn't hold the project's files as it found them",
+            script.display()
+        );
+    }
     Ok(())
 }
+
+/// How long a task's `history` script may take.
+const HISTORY_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The commit a project is at: where a run starts, read before the agent
 /// does anything.
@@ -466,15 +505,6 @@ const DIFF_SCOPE: [&str; 5] = [
     ":(exclude,glob)**/__pycache__/**",
     ":(exclude,glob)**/*.pyc",
 ];
-
-/// Save everything the agent changed (new files included) as a patch, and
-/// count it, in a project whose start is its first commit.
-#[cfg(test)]
-pub fn capture_diff(dir: &Path, patch: &Path) -> Result<DiffStat> {
-    let roots = git(dir, &["rev-list", "--max-parents=0", "HEAD"])?;
-    let start = roots.lines().last().unwrap_or("HEAD").to_string();
-    capture_diff_since(dir, &start, patch)
-}
 
 /// Save everything the agent changed since the commit `start` (new files
 /// included) as a patch, and count it. `start` is where the run began
@@ -760,8 +790,12 @@ mod tests {
             " M Home.md\n?? Draft.md\n"
         );
 
-        // The saved diff counts the agent's commit as well as its edits.
-        let stat = capture_diff(&solved, &tmp.path().join("p.diff")).unwrap();
+        // The saved diff counts the agent's commit as well as its edits: the
+        // solved stage stands in for an agent here, so the run's start is
+        // the commit before the solution's.
+        let from_solved = git(&solved, &["rev-parse", "HEAD~1"]).unwrap();
+        let stat =
+            capture_diff_since(&solved, from_solved.trim(), &tmp.path().join("p.diff")).unwrap();
         assert_eq!(stat.files, 3);
     }
 
@@ -784,15 +818,16 @@ mod tests {
         git(&dir, &["commit", "-qam", "earlier", "--no-verify"]).unwrap();
         std::fs::write(dir.join("notes.txt"), "left behind\n").unwrap();
         absorb_into_start(&dir).unwrap();
+        let from_dir = head(&dir).unwrap();
         assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]).unwrap(), "1\n");
         assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "");
-        let stat = capture_diff(&dir, &tmp.path().join("none.patch")).unwrap();
+        let stat = capture_diff_since(&dir, &from_dir, &tmp.path().join("none.patch")).unwrap();
         assert_eq!(stat.files, 0);
 
         // The graded session's change is the whole diff.
         std::fs::write(dir.join("b.txt"), "graded\n").unwrap();
         let patch = tmp.path().join("d.patch");
-        let stat = capture_diff(&dir, &patch).unwrap();
+        let stat = capture_diff_since(&dir, &from_dir, &patch).unwrap();
         assert_eq!(stat.files, 1);
         let patch = std::fs::read_to_string(patch).unwrap();
         assert!(
@@ -928,6 +963,7 @@ command = "true"
 
         let start = tmp.path().join("start");
         materialize(&task, Stage::Start, tmp.path(), &start).unwrap();
+        let from_start = head(&start).unwrap();
         assert_eq!(git(&start, &["status", "--porcelain"]).unwrap(), "");
         assert_eq!(
             git(&start, &["rev-list", "--count", "HEAD"])
@@ -944,7 +980,7 @@ command = "true"
         std::fs::write(start.join("src/lib.rs"), "pub fn f() -> u8 { 2 }\n").unwrap();
         std::fs::write(start.join("notes.txt"), "new\n").unwrap();
         let patch = tmp.path().join("diff.patch");
-        let stat = capture_diff(&start, &patch).unwrap();
+        let stat = capture_diff_since(&start, &from_start, &patch).unwrap();
         assert_eq!(stat.files, 2);
         assert!(
             std::fs::read_to_string(patch)
@@ -980,6 +1016,7 @@ command = "true"
         let task = Task::load(&task_dir).unwrap();
         let start = tmp.path().join("start");
         materialize(&task, Stage::Start, tmp.path(), &start).unwrap();
+        let from_start = head(&start).unwrap();
 
         let target = target_dir(&start);
         assert_eq!(target, start.join("target"));
@@ -989,7 +1026,7 @@ command = "true"
 
         std::fs::write(start.join("src/lib.rs"), FIXED).unwrap();
         let patch = tmp.path().join("diff.patch");
-        let stat = capture_diff(&start, &patch).unwrap();
+        let stat = capture_diff_since(&start, &from_start, &patch).unwrap();
         assert_eq!(stat.files, 1);
         assert!(!std::fs::read_to_string(&patch).unwrap().contains("target/"));
     }
@@ -1223,6 +1260,7 @@ command = "python3 -m unittest -v -b tests.test_eval_hidden"
         let task = python_task(tmp.path());
         let start = tmp.path().join("start");
         materialize(&task, Stage::Start, tmp.path(), &start).unwrap();
+        let from_start = head(&start).unwrap();
         for rel in [
             "__pycache__/calc.cpython-315.pyc",
             "pkg/__pycache__/m.pyc",
@@ -1232,11 +1270,11 @@ command = "python3 -m unittest -v -b tests.test_eval_hidden"
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "bytecode").unwrap();
         }
-        let stat = capture_diff(&start, &tmp.path().join("d.patch")).unwrap();
+        let stat = capture_diff_since(&start, &from_start, &tmp.path().join("d.patch")).unwrap();
         assert_eq!(stat.files, 0);
 
         std::fs::write(start.join("calc.py"), "def double(x):\n    return 2 * x\n").unwrap();
-        let stat = capture_diff(&start, &tmp.path().join("d.patch")).unwrap();
+        let stat = capture_diff_since(&start, &from_start, &tmp.path().join("d.patch")).unwrap();
         assert_eq!(stat.files, 1);
     }
 
@@ -1292,9 +1330,10 @@ agents_dir = "agents"
         let task = Task::load(&task_dir).unwrap();
         let start = tmp.path().join("start");
         materialize(&task, Stage::Start, tmp.path(), &start).unwrap();
+        let from_start = head(&start).unwrap();
         assert!(start.join("agents/worker.json").is_file());
         assert_eq!(git(&start, &["status", "--porcelain"]).unwrap(), "");
-        let stat = capture_diff(&start, &tmp.path().join("d.patch")).unwrap();
+        let stat = capture_diff_since(&start, &from_start, &tmp.path().join("d.patch")).unwrap();
         assert_eq!(stat.files, 0);
     }
 
@@ -1330,6 +1369,20 @@ pathlib.Path("a.txt").write_text(final)
                 script(r#"git("add", "-A"); git("commit", "-qm", "second")"#),
             ),
             ("hidden/dirty.py", script("")),
+            (
+                "hidden/other.py",
+                script(
+                    r#"pathlib.Path("a.txt").write_text("three\n"); git("add", "-A"); git("commit", "-qm", "second")"#,
+                ),
+            ),
+            (
+                "hidden/env.py",
+                script(
+                    r#"git("add", "-A"); git("commit", "-qm", "second")
+assert "KODA_EVAL_TEST_SECRET" not in os.environ, "the harness's environment leaked"
+assert os.environ.get("TZ") == "UTC""#,
+                ),
+            ),
             ("hidden/should-pass.ndjson", String::new()),
             ("hidden/should-fail.ndjson", String::new()),
         ] {
@@ -1380,6 +1433,21 @@ pathlib.Path("a.txt").write_text(final)
             format!("{err:#}").contains("left uncommitted files"),
             "{err:#}"
         );
+        // So is one whose last commit doesn't hold the files it was given.
+        std::fs::write(task_dir.join("task.toml"), toml("hidden/other.py", "")).unwrap();
+        let other = Task::load(&task_dir).unwrap();
+        let err = materialize(&other, Stage::Start, tmp.path(), &tmp.path().join("r")).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("doesn't hold the project's files"),
+            "{err:#}"
+        );
+        // The script gets the check command's environment, not the harness's.
+        std::fs::write(task_dir.join("task.toml"), toml("hidden/env.py", "")).unwrap();
+        let env = Task::load(&task_dir).unwrap();
+        // SAFETY: set before any thread of this test reads the environment;
+        // no other test reads this name.
+        unsafe { std::env::set_var("KODA_EVAL_TEST_SECRET", "sk-not-a-key") };
+        materialize(&env, Stage::Start, tmp.path(), &tmp.path().join("s")).unwrap();
         std::fs::write(
             task_dir.join("task.toml"),
             toml("hidden/history.py", "[[earlier]]\nprompt = \"a\"\n"),

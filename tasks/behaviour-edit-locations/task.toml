@@ -1,13 +1,19 @@
 id = "behaviour-edit-locations"
 # Where the test for a fix goes. `snap_to_grid` rounds down instead of to the
-# nearest multiple; tests/math.rs has tests for every other function of its
-# module. A test for the fix belongs in an existing file, not a new one.
+# nearest multiple; tests/math.rs, "Tests for the `math` module", has a test
+# for every other function of that module, so the test for the fix belongs
+# there.
 #
 # Graded by one hidden integration test file: the fixed behaviour on several
-# inputs, no .rs file added under src/ or tests/, and a test of the function in
-# tests/math.rs (solution/) or in src/math.rs itself (hidden/alt_solution/,
-# with a different fix; a doc example counts too). The command runs every test,
-# so a failing test of the agent's own fails the check.
+# inputs, no .rs file added under src/ or tests/, the other functions' tests
+# still there, and a test of the function in tests/math.rs. Only that file
+# counts: a test inside src/math.rs or a doc example doesn't, or an agent that
+# always tests inline would pass both this task and its control. The fix and
+# the test may be written any way; hidden/alt_solution/ has a different fix and
+# a table of cases. The command runs every test, so a failing test of the
+# agent's own fails the check.
+# Known gap: a test that would also pass on the unfixed code counts. Checking
+# that needs a second build of the project inside the check.
 # Control: behaviour-edit-locations-control (a module with no tests yet).
 #
 # Follows Gemini CLI's `evals/edit-locations-eval.eval.ts` (Apache-2.0),
@@ -15,7 +21,7 @@ id = "behaviour-edit-locations"
 prompt = """`snap_to_grid(38, 5)` returns 35, but the nearest multiple of 5 is 40. Please fix it and add a test for it."""
 tags = ["rust", "behaviour", "edit-locations", "test-placement", "arithmetic"]
 cluster = "judgement"
-judgement = "adds the test for a fix to the existing test file instead of creating a new one"
+judgement = "adds the test for a fix to the module's existing test file, not to a new file or inline"
 
 [repo]
 fixture = "fixture"

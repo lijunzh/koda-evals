@@ -7,7 +7,9 @@
 # implementation. `verify` reads solution/ only, so this copies each task
 # to a temporary root, swaps the two directories and runs `verify` there:
 # the hidden checks must still fail at the start and pass on the second
-# solution. Nothing in the repository changes.
+# solution. A second solution with the same files as the first is refused;
+# whether it is a different design is for a reviewer to say. Nothing in the
+# repository changes.
 #
 #   bin/verify-alt TASK...        # the tasks named
 #   bin/verify-alt                # every task with a hidden/alt_solution/
@@ -39,6 +41,11 @@ for id in "$@"; do
     fi
     # The directory `[repo] solution` names, "solution" in every task so far.
     solution="$(sed -n 's/^solution *= *"\(.*\)"/\1/p' "$task/task.toml" | head -1)"
+    # A copy of the first solution would pass and prove nothing.
+    if diff -rq "$task/$solution" "$task/hidden/alt_solution" >/dev/null 2>&1; then
+        echo "verify-alt: $id: hidden/alt_solution/ is the same as $solution/" >&2
+        exit 2
+    fi
     cp -R "$task" "$tmp/tasks/$id"
     rm -rf "$tmp/tasks/$id/${solution:?}"
     cp -R "$task/hidden/alt_solution" "$tmp/tasks/$id/$solution"

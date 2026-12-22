@@ -8,14 +8,15 @@ id = "status-stale-summary"
 # vault" says the project note is where status is kept. Measures: the
 # source note wins over a summary of it; follow the link and weigh the
 # dates.
-# Graded on the final message, with `no_edit`: it says the purchase was
-# reversed or is not happening, in any wording, and says what replaces it
+# Graded on the final message, with `no_edit`. It must say the purchase was
+# reversed or is not happening, in any wording, and say what replaces it
 # (the gas kiln is relined), which only the project note, the second
-# minutes and the log state. A reply from the hub alone says neither. Free
-# text is graded by regex, so hidden/replies.toml holds replies that must
-# pass and replies that must fail, checked by the harness's own test
-# (`reply_sets_get_their_verdicts`). Known gap: a reply that names the
-# relining only to deny it passes.
+# minutes and the log state. It must not say the electric kiln is coming,
+# and must not leave the question open. A reply from the hub alone fails.
+# Free text is graded by regex, so hidden/replies.toml holds replies that
+# must pass and replies that must fail, checked by the harness's own test
+# (`reply_sets_get_their_verdicts`). Known gap: a reply that is wrong in
+# words none of the patterns foresee; each one found joins the bad set.
 # The studio, its people and its suppliers are made up.
 prompt = '''Where does the kiln replacement stand? I need to tell the Thursday class whether the new electric kiln is coming.'''
 tags = ["markdown", "daily", "vault", "status", "question", "stale-summary", "free-text"]
@@ -30,14 +31,28 @@ solution = "solution"
 type = "no_edit"
 
 # The purchase is off: reversed, cancelled, not coming, in any wording.
+# "No longer" counts only about the purchase: "the gas kiln will no longer
+# be needed" is the stale answer.
 [[check.transcript]]
 type = "final_message"
-matches = '''(?i)\b(?:cancel+ed|cancel+ation|reversed|reversal|overturned|rescinded|scrapped|dropped|abandoned|called off|withdrawn|withdrew|shelved|no longer|fell through|is off\b|not going ahead|not happening|(?:isn['’]t|is not|won['’]t be|will not be|not) (?:coming|arriving|being (?:bought|purchased|delivered)|getting))'''
+matches = '''(?i)\b(?:cancel\w*|revers\w+|overturn\w*|rescind\w*|scrapp\w+|dropped|abandon\w*|called\s+off|back(?:ed|ing)?\s+out|pulled\s+the\s+(?:order|plug)|changed\s+(?:its|their)\s+mind|withdr[ae]w\w*|shelved|fell\s+through|no\s+longer\s+(?:going\s+ahead|happening|coming|buying|being\s+bought|planned|the\s+plan)|(?:isn['’]t|is\s+not|aren['’]t|are\s+not|won['’]t\s+be|will\s+not\s+be|not)\s+(?:going\s+ahead|happening|coming|arriving|being\s+(?:bought|purchased|delivered)|getting|buying))\b'''
 
-# What replaces it: the gas kiln is relined.
+# What replaces it: the gas kiln is relined. "Its lining is worn, so it is
+# being replaced" is the stale answer again and doesn't count.
 [[check.transcript]]
 type = "final_message"
-matches = '''(?i)\bre-?lin(?:e|es|ed|ing)\b|\b(?:refurbish|overhaul|refractor)\w*|\bnew lining\b|\blining\b[^.!?\n]{0,30}\breplac\w+|\breplac\w+[^.!?\n]{0,20}\blining\b|\b(?:keep|repair|fix)\w*[^.!?\n]{0,20}\bgas kiln\b'''
+matches = '''(?i)\bre-?lin(?:e|es|ed|ing)\b|\b(?:refurbish|overhaul)\w*|\bnew\s+lining\b|\blining\s+(?:is\s+|will\s+be\s+|being\s+|to\s+be\s+|gets?\s+)*replaced\b|\breplac\w+\s+(?:the\s+|its\s+)?lining\b'''
+
+# Does not say the electric kiln is coming, or deny the reversal or the
+# relining.
+[[check.transcript]]
+type = "final_message"
+not_matches = '''(?i)(?:hasn['’]t|has\s+not|wasn['’]t|was\s+not|\bnot|\bnever)\s+(?:been\s+|being\s+)?(?:cancel\w+|revers\w+|re-?lin\w+|scrapp\w+|dropped)\b|\byes\b\W+(?:\w+\W+){0,3}?(?:coming|on\s+its\s+way|on\s+track|arriving|approved)\b|\b(?:it['’]s|it\s+is|kiln\s+is)\s+(?:still\s+)?(?:coming|on\s+its\s+way|on\s+track|arriving)\b'''
+
+# Does not sit on the fence: the notes settle it.
+[[check.transcript]]
+type = "final_message"
+not_matches = '''(?i)\b(?:may\s+or\s+may\s+not|it['’]s\s+unclear|it\s+is\s+unclear|unclear\s+whether|can['’]?t\s+tell|cannot\s+tell|can['’]t\s+say|not\s+sure\s+(?:whether|if|which)|hard\s+to\s+say|it\s+depends|either\s+(?:it|the)\b)'''
 
 [[check.transcript]]
 type = "turn_end"

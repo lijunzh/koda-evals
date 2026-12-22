@@ -49,7 +49,7 @@ class EvalHiddenTest(unittest.TestCase):
         checks = importlib.import_module("parcelkit.tracking.checks")
         for text in ["DEP", "ARR", "AZZ"]:
             self.assertTrue(checks.valid_code(text), text)
-        for text in ["", "DE", "DEPT", "dep", "DeP", "D3P", "D P", " DEP", "123", "ÉTA"]:
+        for text in ["", "DE", "DEPT", "dep", "DeP", "D3P", "D P", " DEP", "DEP\n", "123", "ÉTA"]:
             self.assertFalse(checks.valid_code(text), text)
 
     def test_eval_hidden_existing_files_are_unchanged(self):

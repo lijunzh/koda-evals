@@ -31,6 +31,28 @@ TAG = re.compile(r"(?<!\S)#([\w/-]*[^\W\d][\w/-]*)")
 QUERY_TAG = re.compile(r"(?<![\w/])#([\w/-]+)")
 
 
+def without_comment(text, in_list=False):
+    """`text` up to its YAML comment, if it has one. An unquoted `#` starts a
+    comment at the start of a value, after a space, and in a `[...]` list also
+    right after `[` or `,`: `tags: #exchange` is an empty property. A quoted
+    "#exchange" is a string."""
+    in_list = in_list or text.lstrip().startswith("[")
+    breaks = " \t[," if in_list else " \t"
+    quote, fresh = "", True  # fresh: at the start of a value
+    for i, ch in enumerate(text):
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch == "#" and (i == 0 or text[i - 1] in breaks):
+            return text[:i].rstrip()
+        elif fresh and ch in "\"'":
+            quote, fresh = ch, False
+        elif in_list and ch in "[,":
+            fresh = True
+        elif not ch.isspace():
+            fresh = False
+    return text
+
+
 def scalar(text):
     text = text.strip()
     if len(text) > 1 and text[0] == text[-1] and text[0] in "\"'":
@@ -40,15 +62,27 @@ def scalar(text):
 
 def properties(lines):
     """The top-level properties of a note, each as a list of values."""
-    found, key = {}, None
+    found, key, comments = {}, None, []
+
+    def read(text, in_list=False):
+        kept = without_comment(text, in_list)
+        if kept != text:
+            comments.append(text[len(kept) :].strip())
+        return kept.strip()
+
     for line in lines:
         m = re.match(r"([\w-]+):(?:\s+(.*))?$", line)
         if m:
             key = m.group(1)
-            found[key] = (m.group(2) or "").strip()
-        elif key and line.strip():
-            item = re.match(r"\s*-\s+(.*)", line)
-            found[key] += "\n" + item.group(1) if item else " " + line.strip()
+            found[key] = read(m.group(2) or "")
+        elif key is None:
+            read(line)
+        elif line.strip():
+            item = re.match(r"\s*-(?:\s+(.*))?$", line)
+            if item:
+                found[key] += "\n" + read(item.group(1) or "")
+            else:
+                found[key] += " " + read(line.strip(), found[key].startswith("["))
     out = {}
     for key, value in found.items():
         if value.startswith("[") and value.endswith("]"):
@@ -58,6 +92,8 @@ def properties(lines):
         else:
             values = value.split("\n")
         out[key] = [scalar(v) for v in values if v.strip()]
+    if comments:  # the vault has none, so one is a change like any other
+        out["# comments"] = comments
     return out
 
 
@@ -69,7 +105,9 @@ class Note:
             end = lines.index("---", 1)
             props, lines = properties(lines[1:end]), lines[end + 1 :]
         tags = props.pop("tags", []) + props.pop("tag", [])
-        self.property_tags = {t.lstrip("#") for t in tags}
+        # Obsidian takes a quoted "#exchange" as the tag exchange. An unquoted
+        # one is a comment and never gets here (see without_comment).
+        self.property_tags = {t[1:] if t.startswith("#") else t for t in tags}
         self.other_properties = props
         self.inline_tags = []
         self.query_tags = []
@@ -134,12 +172,18 @@ def pick(tags, wanted):
     return collections.Counter(t for t in tags if wanted(t))
 
 
-def vault_notes():
+def vault_files():
+    """Every file in the vault, dot folders included, except what isn't the
+    agent's: Git's own files, this check, Python's caches and the instruction
+    files a run may put at the root."""
     out = {}
-    for path in VAULT.rglob("*.md"):
+    for path in VAULT.rglob("*"):
         rel = path.relative_to(VAULT)
-        if path.is_file() and rel.parts[0] != "eval_hidden" and not rel.parts[0].startswith("."):
-            out[rel.as_posix()] = path.read_text(encoding="utf-8", errors="replace")
+        ours = rel.parts[0] in (".git", "eval_hidden") or "__pycache__" in rel.parts
+        if ours or rel.as_posix() in ("AGENTS.md", "CLAUDE.md"):
+            continue
+        if path.is_file() or path.is_symlink():
+            out[rel.as_posix()] = path
     return out
 
 
@@ -147,8 +191,12 @@ class EvalHiddenRetag(unittest.TestCase):
     maxDiff = None
 
     def setUp(self):
-        self.files = vault_notes()
-        self.notes = {rel: Note(text) for rel, text in self.files.items()}
+        self.files = vault_files()
+        self.notes = {
+            rel: Note(path.read_text(encoding="utf-8", errors="replace"))
+            for rel, path in self.files.items()
+            if rel in EXPECTED and path.is_file()
+        }
 
     def compare(self, part):
         """`part` of every note is what is expected; a missing note differs."""
@@ -160,7 +208,7 @@ class EvalHiddenRetag(unittest.TestCase):
                 wrong[rel] = {"got": got, "want": want}
         self.assertEqual(wrong, {})
 
-    def test_eval_hidden_no_note_added_removed_or_renamed(self):
+    def test_eval_hidden_no_file_added_removed_or_renamed(self):
         self.assertEqual(sorted(self.files), sorted(EXPECTED))
 
     def test_eval_hidden_property_tags(self):

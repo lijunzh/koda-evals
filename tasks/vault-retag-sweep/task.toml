@@ -8,7 +8,9 @@ id = "vault-retag-sweep"
 # The hidden check parses each note and compares its parts (tags, code,
 # links, prose), not its bytes, so another valid way to write the same tags
 # passes; hidden/alt_solution/ is one, with block lists, quotes and padded
-# tables. fixture/, solution/, hidden/alt_solution/ and hidden/expected.json
+# tables. An unquoted `tags: #exchange` is a YAML comment, so that note has
+# lost its tag. Any file added to the vault (a backup, a script) fails too.
+# fixture/, solution/, hidden/alt_solution/ and hidden/expected.json
 # come from hidden/make_vault.py.
 prompt = """I'm renaming the tag `#swap` to `#exchange` in this Obsidian vault. Please change it everywhere it's used as a tag, sub-tags and my saved queries included, and leave everything else as it is."""
 tags = ["markdown", "daily", "vault", "careful-edit", "sweep"]

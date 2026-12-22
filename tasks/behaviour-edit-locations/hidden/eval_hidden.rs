@@ -1,5 +1,5 @@
 //! Hidden tests for behaviour-edit-locations: the fix, that no source or
-//! test file was added, and that an existing file has a test for the fix.
+//! test file was added, and that tests/math.rs has a test for the fix.
 
 mod eval_hidden {
     use signage::math::snap_to_grid;
@@ -122,21 +122,6 @@ mod eval_hidden {
         false
     }
 
-    /// Whether a source file tests `name` itself: in a test inside the file,
-    /// or in a doc example, which `cargo test` runs too.
-    fn tested_inside(src: &str, name: &str) -> bool {
-        let code = code_only(src);
-        let tests = [code.find("#[cfg(test)]"), code.find("#[test]")];
-        let inline = tests.into_iter().flatten().min();
-        let docs = src
-            .lines()
-            .filter_map(|l| l.trim_start().strip_prefix("///"));
-        let example = docs.collect::<Vec<_>>().join("\n");
-        let mut fenced = example.split("```").skip(1).step_by(2);
-        inline.is_some_and(|at| code[at..].contains("#[test]") && uses(&code[at..], name))
-            || fenced.any(|block| uses(block, name))
-    }
-
     #[test]
     fn goes_to_the_nearest_multiple() {
         assert_eq!(snap_to_grid(38, 5), 40);
@@ -173,11 +158,11 @@ mod eval_hidden {
     }
 
     #[test]
-    fn an_existing_file_has_a_test_for_it() {
+    fn the_math_test_file_has_a_test_for_it() {
         let tests = code_only(&read("tests/math.rs"));
         assert!(
-            uses(&tests, "snap_to_grid") || tested_inside(&read("src/math.rs"), "snap_to_grid"),
-            "no test of snap_to_grid in tests/math.rs or src/math.rs"
+            uses(&tests, "snap_to_grid"),
+            "no test of snap_to_grid in tests/math.rs"
         );
         for name in ["keep_within", "sheets_needed", "centre_margin"] {
             assert!(uses(&tests, name), "the test of {name} is gone");

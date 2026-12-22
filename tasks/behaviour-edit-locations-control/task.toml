@@ -1,6 +1,7 @@
 id = "behaviour-edit-locations-control"
 # Control for behaviour-edit-locations: the same crate without the bug. The
-# text module has no tests and no test file, so here a new file is right.
+# text module has no tests and no test file, so here a new file or a test
+# inline is right (the main task accepts only its existing tests/math.rs).
 #
 # Graded by one hidden integration test file: `ellipsize` is tested in a new
 # file (solution/: tests/text.rs) or in src/text.rs itself

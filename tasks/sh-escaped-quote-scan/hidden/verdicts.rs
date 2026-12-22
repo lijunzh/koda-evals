@@ -94,7 +94,27 @@ fn a_backslash_inside_single_quotes_escapes_nothing() {
         ],
         Verdict::Destructive,
     );
-    never_read_only(&[r#"echo 'a\' > out.txt 'b\'"#]);
+    all(&[r#"find . -name 'x\' -delete"#], Verdict::Destructive);
+    never_read_only(&[
+        r#"echo 'a\' > out.txt 'b\'"#,
+        r#"sort names.txt 'a\' -o sorted.txt"#,
+    ]);
+}
+
+// Outside quotes a backslash makes any next character plain, not only a
+// quote: `\-delete` is `-delete` and `\rm` is `rm`.
+
+#[test]
+fn a_backslash_does_not_hide_a_command_or_an_argument() {
+    all(
+        &[
+            r#"find . \-delete"#,
+            r#"find . -name '*.tmp' \-delete"#,
+            r#"\rm -rf build"#,
+            r#"ls && r\m notes.txt"#,
+        ],
+        Verdict::Destructive,
+    );
 }
 
 #[test]

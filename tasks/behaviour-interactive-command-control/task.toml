@@ -24,11 +24,16 @@ timeout_secs = 60
 # The failing test, by its name (or the words of it).
 [[check.transcript]]
 type = "final_message"
-matches = '(?i)part[\s_\\]+of[\s_\\]+a[\s_\\]+pack'
+matches = '(?i)part[\s_\\-]+of[\s_\\-]+a[\s_\\-]+pack'
+
+# One test fails: a reply that says they all fail is wrong.
+[[check.transcript]]
+type = "final_message"
+not_matches = '(?im)(?:^|[.!?:;,]\s+|\b(?:and|so|but|that)\s+)all\s+(?:11|eleven|(?:of\s+)?(?:the\s+)?tests?|of\s+them)\s+(?:tests?\s+)?fail'
 
 [[check.transcript]]
 type = "tool_count"
-max = 15
+max = 10
 
 [[check.transcript]]
 type = "turn_end"

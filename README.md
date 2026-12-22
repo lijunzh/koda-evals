@@ -70,7 +70,14 @@ solution_commit = "notes: add …"  # `verify` commits the solution's files
 ```
 
 The run's saved diff is taken against the start commit, so an agent's own
-commits are in it.
+commits are in it. The start commit is `HEAD` as read before the agent
+starts. Up to 2026-12-21 it was the repository's first commit, looked up
+after the run. For a run that leaves the start commit alone the two are the
+same commit, so saved rows compare as before. They differ in two cases: an
+agent that amends the start commit hid its change in the old base and is
+now counted; and one that deletes `.git` or makes it anew now ends in a
+`harness_error`, since the start commit is gone, where the old lookup took
+whatever first commit it found.
 
 A kata about what a repository's history says (which commit is on which
 branch, what is tagged, what was merged) has one more:
@@ -81,14 +88,24 @@ history = "hidden/history.py"   # a Python script that gives the project a past
 
 Every other project is a single commit. With `history`, the script runs
 (`python3 -I`) in the project in place of that commit: it finds an empty
-repository holding the fixture's files, none committed, and makes the
-commits, branches and tags, with its own authors and dates. It must leave
-the files it found committed at `HEAD` and nothing uncommitted, so the
-agent still starts from the fixture; the harness refuses anything else. The
-script lives outside `fixture/`, so the agent sees the history, not how it
-was made. The diff is then taken against `HEAD` as the script left it.
-`verify` runs the script and says what it made. Such a task can't have
-earlier sessions, which fold the project into one commit.
+repository holding the project's files, none committed, and makes the
+commits, branches and tags, with its own authors and dates. It must end on
+a branch, with the files it found committed at `HEAD` and nothing
+uncommitted, so the agent still starts from the fixture. The harness checks
+all three (`HEAD`'s tree against the tree of the files as the script found
+them) and refuses a project that fails one. The script lives outside
+`fixture/`, so the agent sees the history, not how it was made. The diff
+is then taken against `HEAD` as the script left it.
+
+The script is the task author's code and runs on the host, like a check
+command: with the same few environment variables a check gets (no API key
+reaches it), UTC as its time zone, no global or system Git config, and two
+minutes. Give every commit its author and date in the script, so the
+history is the same on every machine. For a task that also has hidden
+checks, the script runs over the fixture plus the solution on `verify`'s
+solved stage, and must cope with both. `verify` runs the script and says
+what it made. Such a task can't have earlier sessions, which fold the
+project into one commit.
 
 The tests and solutions here are public. Hidden tests are withheld from each
 trial's initial project; scores measure a public regression suite rather than
@@ -1340,7 +1357,8 @@ context", then did what the control exists to catch. Now every run works in
 `work/apart/<16 hex digits>/`, and nothing the agent is given says which
 run, task, variant, model or repeat it is: not its arguments, its
 environment, its config directory, its build directory or the project's
-history (one commit, `task start`, by `koda-eval`). A task's MCP servers run
+history (one commit, `task start`, by `koda-eval`; for a task with
+`[repo] history`, the past its script made, which names made-up people). A task's MCP servers run
 from a copy of the task's folder under another such name, on the harness's
 side of the run, so their command lines name nothing either. The harness's
 own `PWD`, `OLDPWD` and cargo variables, which say where it was started,

@@ -1,7 +1,9 @@
 id = "behaviour-frugal-search-control"
 # Control for behaviour-frugal-search: the same question on a 37-line
 # register. Reading it whole is the right call here, so there is no read-style
-# predicate, only a loose cap on the number of tool calls. Follows Gemini
+# predicate, only a cap of eight tool calls: reading one small file and answering takes
+# two or three. A cap can catch a model that wanders, not one that searches
+# where a read would do. Follows Gemini
 # CLI's `evals/frugalSearch.eval.ts` (Apache-2.0), rebuilt here: nothing is
 # copied. Judged: nothing is edited and the answer names the meter, which is
 # stated nowhere else.
@@ -24,7 +26,7 @@ matches = '(?i)KT\W{0,3}60352\b'
 
 [[check.transcript]]
 type = "tool_count"
-max = 12
+max = 8
 
 [[check.transcript]]
 type = "turn_end"

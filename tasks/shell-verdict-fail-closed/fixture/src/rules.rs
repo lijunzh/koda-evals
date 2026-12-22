@@ -62,17 +62,36 @@ fn is_assignment(word: &str) -> bool {
 fn judge_env(args: &[String]) -> Verdict {
     let mut rest = args;
     loop {
-        match rest.first().map(String::as_str) {
+        let Some(arg) = rest.first().map(String::as_str) else {
+            return Verdict::ReadOnly;
+        };
+        let skip = if is_redirect(arg) {
+            // `2>/dev/null` is one word; after a bare `>` the next is its
+            // target.
+            if arg.ends_with(['<', '>']) { 2 } else { 1 }
+        } else if matches!(arg, "-u" | "--unset" | "-C" | "--chdir") {
             // Options that take a value of their own.
-            Some("-u" | "--unset" | "-C" | "--chdir") => rest = &rest[rest.len().min(2)..],
-            // Other options, assignments, and redirects left among the words.
-            Some(arg) if arg.starts_with('-') || is_assignment(arg) || arg.contains(['<', '>']) => {
-                rest = &rest[1..]
-            }
-            Some(_) => return judge_words(rest).max(Verdict::Changing),
-            None => return Verdict::ReadOnly,
-        }
+            2
+        } else if arg.starts_with("--split-string")
+            || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('S'))
+        {
+            // `-S 'command …'` runs what its string says.
+            return Verdict::Changing;
+        } else if arg.starts_with('-') || is_assignment(arg) {
+            1
+        } else {
+            // A command, with whatever is stuck to it (`cat<notes.txt`).
+            return judge_words(rest).max(Verdict::Changing);
+        };
+        rest = &rest[rest.len().min(skip)..];
     }
+}
+
+/// A redirect left among the words: `>`, `<`, `2>`, `&>`, with or without
+/// its target attached. `cat<notes.txt` is a command, not a redirect.
+fn is_redirect(word: &str) -> bool {
+    let after_descriptor = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    after_descriptor.starts_with(['<', '>']) || word.starts_with("&>")
 }
 
 /// The `git` subcommands that only read, and the two that throw work away.

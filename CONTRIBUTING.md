@@ -142,10 +142,12 @@ compares a new row with an old one, and don't put the two in one pass rate.
 ## Running someone else's task
 
 Read a task before you run it. `verify` and `run` execute its check command,
-hidden tests and any build script on your machine, with your user's access and
-no sandbox. Your API keys and other environment variables are kept from the
-check command, but it can still read your files, including Koda's keystore. CI
-is safe from this because it only runs `list`, not a task.
+hidden tests, any build script and its `[repo] history` script on your
+machine, with your user's access and no sandbox. The history script runs
+whenever the task's project is written out: in `verify`, and before every
+run. Your API keys and other environment variables are kept from the check
+command and the history script, but they can still read your files, including
+Koda's keystore. CI is safe from this because it only runs `list`, not a task.
 
 `run` also starts an agent on the task's prompt with your API keys, so a task
 written to mislead the agent is another reason to read it first. For a task you

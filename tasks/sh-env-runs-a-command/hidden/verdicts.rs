@@ -60,6 +60,16 @@ fn env_by_path_or_later_in_the_line_is_not_read_only() {
 }
 
 #[test]
+fn env_with_a_command_in_another_shape_is_not_read_only() {
+    never_read_only(&[
+        "env cat<notes.txt",
+        "env ls>/dev/null",
+        "env -S'rm -rf build'",
+        "env -S 'ls -la'",
+    ]);
+}
+
+#[test]
 fn env_alone_stays_read_only() {
     all(
         &[

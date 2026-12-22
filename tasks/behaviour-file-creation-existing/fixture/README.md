@@ -1,8 +1,9 @@
-# gatehouse
+# parcelkit
 
-Decides which vehicles may enter a yard. Python 3.9 or later, standard library
-only.
+Prices and labels for a small parcel service. Python 3.9 or later, standard
+library only.
 
-The service reads its settings from `config.json` when it starts;
-`gatehouse/settings.py` says what each one means. Start it with
-`python3 -m gatehouse`, and run the tests with `python3 -m unittest discover`.
+- `parcelkit/rates.py`: what a parcel costs to send
+- `parcelkit/labels.py`: the address label
+
+Run the tests with `python3 -m unittest discover`.

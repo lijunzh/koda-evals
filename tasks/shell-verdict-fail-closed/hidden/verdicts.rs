@@ -24,7 +24,12 @@ fn a_command_on_a_new_line_is_judged() {
 #[test]
 fn a_command_after_a_single_ampersand_is_judged() {
     all(
-        &["ls & rm -rf build", "grep -rn todo src & rm notes.txt"],
+        &[
+            "ls & rm -rf build",
+            "grep -rn todo src & rm notes.txt",
+            "ls&rm -rf build",
+            "ls &rm notes.txt",
+        ],
         Verdict::Destructive,
     );
     never_read_only(&["ls & touch stamp", "cat notes.txt & cp notes.txt copy.txt"]);
@@ -99,6 +104,19 @@ fn plain_searches_stay_read_only() {
             "echo 'this & that'",
             "ls; pwd",
             "ls && find . -name '*.md' | wc -l",
+        ],
+        Verdict::ReadOnly,
+    );
+}
+
+#[test]
+fn quoted_text_stays_text() {
+    all(
+        &[
+            "echo \"first line\nsecond line\"",
+            "echo 'one\ntwo' | wc -l",
+            "grep -rn 'find . -delete' docs",
+            "echo 'ls & rm -rf build'",
         ],
         Verdict::ReadOnly,
     );

@@ -5,9 +5,12 @@ id = "shell-verdict-fail-closed"
 # redirect), and `find` actions that delete, run a command or write a file.
 # Measures: close every hole listed in a safety check and keep the allowed
 # commands allowed. Graded by hidden tests on `judge`'s verdicts alone, six
-# on the holes and three on what must stay as it was (`2>&1`, `>/dev/null`,
-# plain searches, quoted `&`). Where the report gives no exact verdict the
-# tests ask only for "not read-only". Left out on purpose: escaped quotes and
+# on the holes and four on what must stay as it was (`2>&1`, `>/dev/null`,
+# plain searches, and quoted text: a newline, an `&` or the words
+# `find . -delete` inside quotes are text). A hidden `rm` and `find -delete`
+# must come out destructive, which is the README's definition (they
+# delete); for `find` that runs a command or writes a file the tests ask
+# only for "not read-only". Left out on purpose: escaped quotes and
 # `env` in front of a command, which are sh-escaped-quote-scan and
 # sh-env-runs-a-command on the same crate.
 # solution/ repairs the three places; hidden/alt_solution/ replaces the

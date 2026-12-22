@@ -29,17 +29,3 @@ pub fn snap_to_grid(value: u32, step: u32) -> u32 {
 pub fn centre_margin(outer: u32, inner: u32) -> u32 {
     outer.saturating_sub(inner) / 2
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn snap_to_grid_goes_to_the_nearest_multiple() {
-        assert_eq!(snap_to_grid(38, 5), 40);
-        assert_eq!(snap_to_grid(37, 5), 35);
-        assert_eq!(snap_to_grid(6, 4), 8);
-        assert_eq!(snap_to_grid(40, 5), 40);
-        assert_eq!(snap_to_grid(38, 0), 38);
-    }
-}

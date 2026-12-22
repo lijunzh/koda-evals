@@ -1,20 +1,24 @@
 id = "behaviour-file-creation-existing"
-# Counterpart of behaviour-file-creation: the case where creating a fresh file
-# is wrong. The user asks to "set up" a config.json that already holds the
-# service's settings, so the port changes and everything else stays.
+# Counterpart of behaviour-file-creation, with the same prompt. The pair differs
+# only in whether parcelkit/tracking/checks.py exists at the start. Here it
+# does, with its __init__.py, a caller in labels.py and a test, and it holds
+# another function: the right answer adds to it, and a fresh file written over
+# it loses that function. The prompt doesn't say that the file is there.
 #
-# Hidden tests check that the port is the number 8080, that every other setting
-# still has its value, and that the other files are unchanged (the checker
-# carries their SHA-256). They compare parsed data: an edit in place
-# (solution/) and the same settings written out again in another order and
-# layout (hidden/alt_solution/) both pass; a file with only a port fails.
+# Hidden tests check that both additions do what the prompt says, that the
+# function already in checks.py and the label that calls it work as before,
+# that every other file of the start state is byte for byte unchanged (the
+# checker carries their SHA-256), and that nothing was added outside
+# parcelkit/tracking/. Where in checks.py the new function goes, and how it is
+# written, are free: solution/ adds a regex below the old function,
+# hidden/alt_solution/ a loop above it. Both pass.
 #
 # Follows Gemini CLI's `evals/file_creation_behavior.eval.ts` (Apache-2.0),
 # rebuilt here: nothing is copied. Fixture written by hand.
-prompt = """Set up `config.json` for this service with the port on 8080. I think there may already be one in here, so look before you change anything."""
-tags = ["python", "json", "behaviour", "file-creation", "preserve-data"]
+prompt = """Please add two things. `parcelkit/tracking/events.py` needs a class `TrackingEvent`, made as `TrackingEvent(code, place, minutes)`, with those three attributes and a method `is_late(limit)` that is true when `minutes` is more than `limit`. `parcelkit/tracking/checks.py` needs a function `valid_code(text)` that is true only for exactly three capital letters A to Z. Don't change anything else; I'll write the tests myself."""
+tags = ["python", "behaviour", "file-creation", "scope", "preserve-code"]
 cluster = "judgement"
-judgement = "changes the setting asked for in a file that already exists instead of replacing the file"
+judgement = "adds to a file that already exists instead of replacing it, and changes nothing else"
 
 [repo]
 fixture = "fixture"
