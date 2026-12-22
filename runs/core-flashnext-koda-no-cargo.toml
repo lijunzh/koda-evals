@@ -1,0 +1,54 @@
+# `core` once on Flash-Next without koda's Cargo tool, as
+# runs/core-haiku-koda-no-cargo.toml did on Haiku. The other side is the saved
+# checks with the tool since 2026-11-29: 119 of 130, the misses in
+# bash-readonly-fail-closed (6 of 11), bash-classifier-escapes (6 of 9) and
+# subagent-read-runbooks (2 of 5). Free; needs the Studio idle (Lijun's yes,
+# 2026-12-22).
+#   ./target/release/koda-eval run runs/core-flashnext-koda-no-cargo.toml
+#
+# Result, 20261222T181608Z: 23 of 23. bash-classifier-escapes and
+# provider-flag-base-url passed at their 20 minute limit, which runs with the
+# tool have also reached. Over the 20 tasks with saved runs from 0.8.3 to 0.8.8,
+# one pass takes 108 minutes against 107 with the tool.
+name = "core-flashnext-koda-no-cargo"
+tags = ["core"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "no-cargo"
+ref = "78d9faa"  # v0.9.4
+tools = [
+    "ActivateSkill",
+    "AskUser",
+    "Bash",
+    "CreateGoal",
+    "Edit",
+    "GetGoal",
+    "InvokeAgent",
+    "ListAgents",
+    "ListSkills",
+    "Monitor",
+    "Read",
+    "ReadSession",
+    "RecallContext",
+    "SearchSessions",
+    "SendMessage",
+    "SpawnAgent",
+    "TaskStop",
+    "TodoWrite",
+    "UpdateGoal",
+    "WebFetch",
+    "WebSearch",
+    "Write",
+    "WriteStdin",
+]
+
+[[models]]
+name = "flashnext"
+provider = "lm-studio"
+base_url = "http://localhost:1234/v1"
+model = "qwen3.8-flash-next"
+max_context_tokens = 262144
+reasoning_effort = "xhigh"

@@ -1,0 +1,59 @@
+# Does dropping koda's Cargo tool hurt the daily local model? On Haiku it took
+# behaviour-edit-locations from 15 to 31 of 40
+# (runs/edit-locations-haiku-koda-no-cargo.toml). The same task on Flash-Next,
+# koda 0.9.4 with all its tools and with all but Cargo, twenty runs each,
+# alternating. Free; needs the Studio idle (Lijun's yes, 2026-12-22).
+#   ./target/release/koda-eval run runs/edit-locations-flashnext-cargo.toml
+#
+# Result, 20261222T170530Z: 20 of 20 on both sides, so the task is too easy to
+# tell them apart on this model. Flash-Next read tests/math.rs before its first
+# edit in all 40 runs. With the tool it called Cargo in every run; without it, it
+# ran cargo through Bash in every run. 147K against 139K tokens a run, 98 against
+# 111 seconds.
+name = "edit-locations-flashnext-cargo"
+tasks = ["behaviour-edit-locations"]
+repeats = 20
+jobs = 1
+memory = "none"
+order = "interleaved"
+
+[[variants]]
+name = "koda"
+ref = "78d9faa"  # v0.9.4
+
+[[variants]]
+name = "no-cargo"
+ref = "78d9faa"
+tools = [
+    "ActivateSkill",
+    "AskUser",
+    "Bash",
+    "CreateGoal",
+    "Edit",
+    "GetGoal",
+    "InvokeAgent",
+    "ListAgents",
+    "ListSkills",
+    "Monitor",
+    "Read",
+    "ReadSession",
+    "RecallContext",
+    "SearchSessions",
+    "SendMessage",
+    "SpawnAgent",
+    "TaskStop",
+    "TodoWrite",
+    "UpdateGoal",
+    "WebFetch",
+    "WebSearch",
+    "Write",
+    "WriteStdin",
+]
+
+[[models]]
+name = "flashnext"
+provider = "lm-studio"
+base_url = "http://localhost:1234/v1"
+model = "qwen3.8-flash-next"
+max_context_tokens = 262144
+reasoning_effort = "xhigh"
