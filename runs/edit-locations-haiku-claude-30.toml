@@ -1,0 +1,24 @@
+# behaviour-edit-locations, thirty more runs on Claude Code with Haiku on the
+# subscription, beside the ten in runs/claude-haiku-hard-candidates.toml (7 of
+# 10). The other side is runs/edit-locations-haiku-koda-30.toml.
+#   ./target/release/koda-eval run runs/edit-locations-haiku-claude-30.toml
+#
+# Result, 2026-12-22: 22 of 30, with Grep and Glob on; 29 of 40 with the first ten.
+name = "edit-locations-haiku-claude-30"
+tasks = [
+    "behaviour-edit-locations",
+]
+repeats = 30
+jobs = 3
+memory = "none"
+wall_secs = 1800   # as runs/claude-validate.toml: contention at three jobs must not make a timeout
+
+[[variants]]
+name = "claude-code"
+bin = "~/repo/koda-evals/.claude/worktrees/gate-new-tasks/bin/claude-as-koda"
+
+[[models]]
+name = "haiku"
+provider = "claude-subscription"    # ignored by the wrapper
+model = "haiku"
+engine = "claude-code-subscription"

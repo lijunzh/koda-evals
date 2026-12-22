@@ -101,6 +101,18 @@ ALLOW_RULES = ["Read", "Edit(./**)", "Write(./**)", "Bash", "Grep", "Glob", "Age
 PLAN_ALLOW_RULES = ["Read", "Grep", "Glob", "Agent"]
 
 
+def use_shell_search():
+    """Drop Grep and Glob, as Claude Code itself does by default.
+
+    `CLAUDE_AS_KODA_SEARCH=shell` in a model's `env`. Claude Code 2.1.346's
+    own tool list has neither (checked 2026-12-22); search goes through Bash.
+    This wrapper names both, so a run without the setting measures a set-up
+    that Claude Code doesn't ship.
+    """
+    for names in (TOOLS, ALLOW_RULES, PLAN_ALLOW_RULES):
+        names[:] = [n for n in names if n not in ("Grep", "Glob")]
+
+
 def allow_rules(cwd):
     """The allow rules for a run rooted at `cwd`.
 
@@ -433,6 +445,19 @@ def main():
     print(f"claude-as-koda: child env names: {' '.join(kept)}", file=sys.stderr)
     print(f"claude-as-koda: dropped {len(dropped)} env names: {' '.join(dropped)}", file=sys.stderr)
 
+    search = os.environ.get("CLAUDE_AS_KODA_SEARCH", "")
+    if search not in ("", "shell"):
+        print(f"claude-as-koda: unknown CLAUDE_AS_KODA_SEARCH {search!r}", file=sys.stderr)
+        return 2
+    if search == "shell":
+        print("claude-as-koda: no Grep or Glob, search through Bash", file=sys.stderr)
+        use_shell_search()
+
+    # An experiment's arm: another agent's system prompt in place of Claude
+    # Code's own. The tools, their descriptions and the context Claude Code
+    # adds to the messages stay.
+    system_prompt = os.environ.get("CLAUDE_AS_KODA_SYSTEM_PROMPT_FILE", "")
+
     memory = os.environ.get("CLAUDE_AS_KODA_MEMORY", "")
     if memory not in ("", "project"):
         print(f"claude-as-koda: unknown CLAUDE_AS_KODA_MEMORY {memory!r}", file=sys.stderr)
@@ -496,6 +521,11 @@ def main():
             "--tools", ",".join(TOOLS),
             "--allowedTools", " ".join(rules),
             "--settings", sandbox_settings(env, extra)]
+    if system_prompt:
+        path = os.path.expanduser(system_prompt)
+        with open(path) as f:
+            args += ["--system-prompt", f.read()]
+        print(f"claude-as-koda: system prompt from {path}", file=sys.stderr)
     if opts["mcp-config"]:
         args += ["--mcp-config", opts["mcp-config"]]
     if opts["resume"]:

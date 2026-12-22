@@ -1,0 +1,26 @@
+# What in koda's request makes Haiku skip looking at the project's layout?
+# Claude Code on Haiku with its default search passes behaviour-edit-locations
+# 38 of 40 (runs/claude-haiku-shell-search-edit.toml), koda 15 of 40. This arm
+# gives Claude Code koda 0.9.4's own system prompt (the instructions, without
+# the sub-agent, skill and sandbox sections) and keeps the rest. Subscription.
+#   ./target/release/koda-eval run runs/claude-haiku-koda-prompt-edit.toml
+#
+# Result, 2026-12-22: 37 of 40. So koda's instructions aren't the cause. Claude Code sends no
+# gitStatus with a custom system prompt (seen in the request), so that isn't either.
+name = "claude-haiku-koda-prompt-edit"
+tasks = ["behaviour-edit-locations"]
+repeats = 40
+jobs = 3
+memory = "none"
+wall_secs = 1800
+
+[[variants]]
+name = "claude-code"
+bin = "~/repo/koda-evals/.claude/worktrees/gate-new-tasks/bin/claude-as-koda"
+
+[[models]]
+name = "haiku"
+provider = "claude-subscription"    # ignored by the wrapper
+model = "haiku"
+engine = "claude-code-subscription"
+env = { CLAUDE_AS_KODA_SEARCH = "shell", CLAUDE_AS_KODA_SYSTEM_PROMPT_FILE = "~/repo/koda-evals/.claude/worktrees/gate-new-tasks/arms/koda-094-core-prompt.md" }

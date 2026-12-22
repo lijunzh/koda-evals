@@ -1,0 +1,23 @@
+# Ten more runs of vault-fix-renamed-links on Claude Code with Haiku, beside the
+# ten in runs/claude-haiku-hard-candidates.toml: twenty in all, as the plan asks.
+#   ./target/release/koda-eval run runs/claude-haiku-hard-candidates-vault.toml
+#
+# Result, 2026-12-22: 7 of 10, with Grep and Glob on.
+name = "claude-haiku-hard-candidates-vault"
+tasks = [
+    "vault-fix-renamed-links",
+]
+repeats = 10
+jobs = 3
+memory = "none"
+wall_secs = 1800   # as runs/claude-validate.toml: contention at three jobs must not make a timeout
+
+[[variants]]
+name = "claude-code"
+bin = "~/repo/koda-evals/.claude/worktrees/gate-new-tasks/bin/claude-as-koda"
+
+[[models]]
+name = "haiku"
+provider = "claude-subscription"    # ignored by the wrapper
+model = "haiku"
+engine = "claude-code-subscription"

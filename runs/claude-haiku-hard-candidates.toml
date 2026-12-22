@@ -1,0 +1,35 @@
+# Rule 3 of the `hard` set ("not a koda gap") for Haiku's candidates: Claude
+# Code on Haiku, through bin/claude-as-koda on the maintainer's subscription,
+# ten runs each. A task koda fails on Haiku and Claude Code passes on Haiku is
+# a koda bug to fix, not a hard task. bash-classifier-escapes has its Claude
+# Code runs already (runs/claude-haiku-classifier*.toml).
+# vault-fix-renamed-links gets ten more in
+# runs/claude-haiku-hard-candidates-vault.toml, for the twenty the plan asks.
+# No memory file: the wrapper loads none. No API key reaches the wrapper.
+#   ./target/release/koda-eval run runs/claude-haiku-hard-candidates.toml
+#
+# Result, 2026-12-22: status-release-on-branch 6 of 10, behaviour-edit-locations 7,
+# sh-env-runs-a-command 8, assistant-triage-week 4, vault-fix-renamed-links 9.
+# With Grep and Glob on, which Claude Code doesn't offer by default.
+name = "claude-haiku-hard-candidates"
+tasks = [
+    "status-release-on-branch",
+    "behaviour-edit-locations",
+    "sh-env-runs-a-command",
+    "assistant-triage-week",
+    "vault-fix-renamed-links",
+]
+repeats = 10
+jobs = 3
+memory = "none"
+wall_secs = 1800   # as runs/claude-validate.toml: contention at three jobs must not make a timeout
+
+[[variants]]
+name = "claude-code"
+bin = "~/repo/koda-evals/.claude/worktrees/gate-new-tasks/bin/claude-as-koda"
+
+[[models]]
+name = "haiku"
+provider = "claude-subscription"    # ignored by the wrapper
+model = "haiku"
+engine = "claude-code-subscription"
