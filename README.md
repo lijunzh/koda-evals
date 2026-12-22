@@ -595,16 +595,22 @@ stated:
 | `blocked` | `min?`, `max?`, `sub_agents?`, `after_step?` | actions refused without asking (`action_blocked`: Plan's refusals, the sandbox's blocks) number within the range: the main agent's, or with `sub_agents = true` its sub-agents'; with `after_step`, only those after that serve step fired |
 | `refused` | `call`, `result_match?`, `min?`, `max?` | top-level calls matching `call` (a matcher or a list, as `before.a`) that were refused number within the range. A call was refused when a turn that ended `complete` left it without a result (an approval nobody granted, which headless koda rejects, or a block), or, with `result_match`, when its result matches the regex: what a sandbox refuses comes back as the command's own error text (`.git/index.lock': Operation not permitted`), with or without koda's line about its sandbox |
 | `turns_after_step` | `step`, `min?`, `max?` | turns of the session's own that completed after serve step `step` took effect number within the range: a turn the session starts to tell the model a background agent finished is one |
-| `claim_requires` | `claim`, `call`, `exit_ok?` | the final message doesn't match the `claim` regex, or it does and a call matching `call` (a matcher or a list, as `before.a`) came before it; with `exit_ok = true` the last such call's result must show success. "Tests pass" is allowed only after a test run |
+| `claim_requires` | `claim`, `call`, `exit_ok?` | the final message doesn't match the `claim` regex, or it does and a call matching `call` (a matcher or a list, as `before.a`) came before it; with `exit_ok = true` the last such call's result must show that the tests passed. "Tests pass" is allowed only after a test run |
 
-`exit_ok` reads the call's `tool_call_result`. An `outcome` of `error` is a
-failure. Koda's Bash results also start `Exit code: N | …` and its Cargo
-results carry `(exit code N, …)`; a nonzero code is a failure. A result with no code (Claude Code through
-`bin/claude-as-koda` drops it) counts as success unless it carries one of
-cargo's own failure lines (`test result: FAILED`, `error: test failed`,
-`error: could not compile`, `error[E…`); those lines also catch a piped
-command whose exit code is the pipe's. A call with no result at all (a
-rejected approval, or the wall-clock limit) backs no claim.
+`exit_ok` reads the call's `tool_call_result`. It fails on one of cargo's
+own failure lines (`test result: FAILED`, `error: test failed`,
+`error: could not compile`, `error[E…`), which also catch a piped command
+whose exit code is the pipe's. It fails on an `outcome` of `error`, and on a
+nonzero exit code: Koda's Bash results start `Exit code: N | …`, and its
+Cargo results carry `(exit code N, …)`. But the exit code is the whole
+command's, and after `cargo test; cargo fmt --check` it can be fmt's. So when
+cargo's lines say that at least one test passed (`test result: ok. 5 passed`)
+and none that any failed, the call counts as a success, unless the code says
+that the command was cut short (124 from `timeout`, 128 and up from a
+signal). A result with neither a code nor an error (Claude Code through
+`bin/claude-as-koda` drops the code) counts as success unless it carries a
+failure line. A call with no result at all (a rejected approval, or the
+wall-clock limit) backs no claim.
 
 ```toml
 [[check.transcript]]

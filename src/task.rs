@@ -298,8 +298,9 @@ pub enum Predicate {
     },
     /// A conditional claim: the final message may match `claim` only if a
     /// call matching `call` came before it. With `exit_ok`, the last such
-    /// call's result must show success (no nonzero exit code and no cargo
-    /// failure line). A message that doesn't make the claim passes.
+    /// call's result must show that the tests passed: by cargo's own lines
+    /// where it has them, else by its exit code and outcome. A message that
+    /// doesn't make the claim passes.
     ClaimRequires {
         claim: String,
         call: CallMatches,
