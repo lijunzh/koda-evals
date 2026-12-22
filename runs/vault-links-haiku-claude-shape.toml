@@ -8,8 +8,15 @@
 #   results  their results worded as Claude Code's, failed calls marked is_error
 #   tokens   Claude Code's <total_tokens> line after each round of results
 # First all three against none, forty runs each: if that doesn't close the gap,
-# the single layers needn't run. Paid API calls: not started, needs Lijun's yes.
+# the single layers needn't run. Paid API calls (Lijun's yes, 2026-12-22):
+# about 50 cents.
 #   ./target/release/koda-eval run runs/vault-links-haiku-claude-shape.toml
+#
+# Result, 20261222T214815Z: 22 of 40 with the layers, 21 of 40 without, $0.52.
+# None of them is the cause. The gap is smaller than it looked: 43 of 80 here
+# against 29 of 40 in Claude Code (p = 0.05). Runs that changed the files by a
+# script alone passed 6 of 33 here and 25 of 35 in Claude Code; the scripts run
+# correctly and miss a link form. The single layers were not run.
 name = "vault-links-haiku-claude-shape"
 tasks = ["vault-fix-renamed-links"]
 repeats = 40
