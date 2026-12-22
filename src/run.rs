@@ -1259,6 +1259,8 @@ impl RunOne<'_> {
             Some(arm) => arm.apply(&config)?,
             None => Vec::new(),
         };
+        // Where the graded session starts: the diff is taken against it.
+        let start = project::head(&project)?;
 
         let transcript_path = self.art.join("transcript.ndjson");
         let mut held = None;
@@ -1283,7 +1285,7 @@ impl RunOne<'_> {
         // record.
         let transcript = Transcript::read(&transcript_path)?;
         transcript.save(&self.art.join(crate::transcript::RECORD_FILE))?;
-        let diff = project::capture_diff(&project, &self.art.join("diff.patch"))?;
+        let diff = project::capture_diff_since(&project, &start, &self.art.join("diff.patch"))?;
         if self.stop.load(Ordering::SeqCst) {
             bail!("not graded: another run's cleanup failed");
         }

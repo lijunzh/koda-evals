@@ -114,7 +114,10 @@ pub fn materialize_with(
                 .with_context(|| format!("write the pinned {name}"))?;
         }
     }
-    commit_start(dest)?;
+    match task.history_script() {
+        Some(script) => history_start(dest, &script)?,
+        None => commit_start(dest)?,
+    }
     if let Some(uncommitted) = task.uncommitted_dir() {
         copy_dir(&uncommitted, dest)?;
     }
@@ -133,6 +136,80 @@ pub fn materialize_with(
 
 /// Make `dest` a git repository whose one commit is everything in it.
 fn commit_start(dest: &Path) -> Result<()> {
+    init_repo(dest)?;
+    git(dest, &["add", "-A"])?;
+    git(dest, &["commit", "-q", "--no-verify", "-m", "task start"])?;
+    Ok(())
+}
+
+/// Make `dest` a git repository with the past the task's `history` script
+/// gives it, for a task about what the history says: which commit is on
+/// which branch, what is tagged, what was merged.
+///
+/// The script (`python3 -I <script>`) runs in `dest`, an empty repository
+/// holding the project's files, none committed. It makes every commit,
+/// branch and tag, with its own authors and dates, and must leave the files
+/// it found committed at `HEAD` with nothing uncommitted: what the agent
+/// starts from is then the task's fixture, as for any other task. Git reads
+/// no global or system config while it runs, so a commit can't depend on
+/// the machine. The run's diff is taken against `HEAD` as the script left
+/// it ([`head`], [`capture_diff_since`]), not against the first commit.
+fn history_start(dest: &Path, script: &Path) -> Result<()> {
+    init_repo(dest)?;
+    // It runs in the project, so a path relative to the eval repo is lost.
+    let script = &script
+        .canonicalize()
+        .with_context(|| format!("find {}", script.display()))?;
+    let out = Command::new("python3")
+        .arg("-I")
+        .arg(script)
+        .current_dir(dest)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("run {}", script.display()))?;
+    if !out.status.success() {
+        bail!(
+            "history script {} failed: {}",
+            script.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    head(dest).with_context(|| format!("{} made no commit", script.display()))?;
+    let left = git(dest, &["status", "--porcelain"])?;
+    if !left.trim().is_empty() {
+        bail!(
+            "history script {} left uncommitted files:\n{}",
+            script.display(),
+            left.trim_end()
+        );
+    }
+    Ok(())
+}
+
+/// The commit a project is at: where a run starts, read before the agent
+/// does anything.
+pub fn head(dir: &Path) -> Result<String> {
+    Ok(git(dir, &["rev-parse", "--verify", "HEAD"])?
+        .trim()
+        .to_string())
+}
+
+/// How much history a project has, for `verify`'s note.
+pub fn history_summary(dir: &Path) -> Result<String> {
+    let count = |args: &[&str]| -> Result<usize> { Ok(git(dir, args)?.lines().count()) };
+    Ok(format!(
+        "{} commit(s), {} branch(es), {} tag(s), at {}",
+        count(&["rev-list", "--all"])?,
+        count(&["branch", "--format=%(refname)"])?,
+        count(&["tag"])?,
+        git(dir, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim(),
+    ))
+}
+
+/// An empty repository in `dest`, around the files already there.
+fn init_repo(dest: &Path) -> Result<()> {
     stamp(dest)?;
     git(dest, &["init", "-q", "-b", "main"])?;
     // The agent's own git calls read the owner's global config. Pin what
@@ -147,10 +224,7 @@ fn commit_start(dest: &Path) -> Result<()> {
     ] {
         git(dest, &["config", key, value])?;
     }
-    ignore_target(dest)?;
-    git(dest, &["add", "-A"])?;
-    git(dest, &["commit", "-q", "--no-verify", "-m", "task start"])?;
-    Ok(())
+    ignore_target(dest)
 }
 
 /// Write another project an earlier session ran in: `src`, a directory of
@@ -394,18 +468,25 @@ const DIFF_SCOPE: [&str; 5] = [
 ];
 
 /// Save everything the agent changed (new files included) as a patch, and
-/// count it.
+/// count it, in a project whose start is its first commit.
+#[cfg(test)]
 pub fn capture_diff(dir: &Path, patch: &Path) -> Result<DiffStat> {
-    git(dir, &["add", "-A"])?;
-    let scope = DIFF_SCOPE;
-    // Against the start commit, not HEAD: an agent's own commits are part
-    // of what it changed.
     let roots = git(dir, &["rev-list", "--max-parents=0", "HEAD"])?;
     let start = roots.lines().last().unwrap_or("HEAD").to_string();
-    let mut show = vec!["diff", "--cached", "--binary", start.as_str()];
+    capture_diff_since(dir, &start, patch)
+}
+
+/// Save everything the agent changed since the commit `start` (new files
+/// included) as a patch, and count it. `start` is where the run began
+/// ([`head`], read then), not the present HEAD: an agent's own commits are
+/// part of what it changed.
+pub fn capture_diff_since(dir: &Path, start: &str, patch: &Path) -> Result<DiffStat> {
+    git(dir, &["add", "-A"])?;
+    let scope = DIFF_SCOPE;
+    let mut show = vec!["diff", "--cached", "--binary", start];
     show.extend(scope);
     std::fs::write(patch, git(dir, &show)?)?;
-    let mut stat = vec!["diff", "--cached", "--numstat", start.as_str()];
+    let mut stat = vec!["diff", "--cached", "--numstat", start];
     stat.extend(scope);
     Ok(parse_numstat(&git(dir, &stat)?))
 }
@@ -1215,5 +1296,102 @@ agents_dir = "agents"
         assert_eq!(git(&start, &["status", "--porcelain"]).unwrap(), "");
         let stat = capture_diff(&start, &tmp.path().join("d.patch")).unwrap();
         assert_eq!(stat.files, 0);
+    }
+
+    /// A task with `repo.history`: the script's commits, branches and tags
+    /// are the project's past, the fixture is what is checked out, and the
+    /// diff starts where the script stopped.
+    #[test]
+    fn a_history_script_gives_the_project_a_past() {
+        let tmp = tempfile::tempdir().unwrap();
+        let task_dir = tmp.path().join("k");
+        let script = |last: &str| {
+            format!(
+                r#"import os, pathlib, subprocess
+def git(*args):
+    env = dict(os.environ, GIT_AUTHOR_NAME="Ada", GIT_AUTHOR_EMAIL="ada@example.org",
+               GIT_COMMITTER_NAME="Ada", GIT_COMMITTER_EMAIL="ada@example.org",
+               GIT_AUTHOR_DATE="2026-03-01T10:00:00+00:00", GIT_COMMITTER_DATE="2026-03-01T10:00:00+00:00")
+    subprocess.run(["git", *args], check=True, env=env)
+final = pathlib.Path("a.txt").read_text()
+pathlib.Path("a.txt").write_text("one\n")
+git("add", "-A"); git("commit", "-qm", "first"); git("tag", "v1")
+git("checkout", "-qb", "topic")
+pathlib.Path("a.txt").write_text(final)
+{last}
+"#
+            )
+        };
+        for (rel, text) in [
+            ("fixture/a.txt", "two\n".to_string()),
+            ("solution/.gitkeep", String::new()),
+            (
+                "hidden/history.py",
+                script(r#"git("add", "-A"); git("commit", "-qm", "second")"#),
+            ),
+            ("hidden/dirty.py", script("")),
+            ("hidden/should-pass.ndjson", String::new()),
+            ("hidden/should-fail.ndjson", String::new()),
+        ] {
+            let path = task_dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let toml = |history: &str, more: &str| {
+            format!(
+                "id = \"k\"\nprompt = \"p\"\n[repo]\nfixture = \"fixture\"\nsolution = \"solution\"\n\
+                 history = \"{history}\"\n[[check.transcript]]\ntype = \"no_edit\"\n{more}"
+            )
+        };
+        std::fs::write(task_dir.join("task.toml"), toml("hidden/history.py", "")).unwrap();
+        let task = Task::load(&task_dir).unwrap();
+
+        let dir = tmp.path().join("p");
+        materialize(&task, Stage::Start, tmp.path(), &dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+        assert_eq!(git(&dir, &["status", "--porcelain"]).unwrap(), "");
+        assert_eq!(git(&dir, &["tag"]).unwrap(), "v1\n");
+        assert_eq!(
+            git(&dir, &["log", "--format=%s %an", "topic"]).unwrap(),
+            "second Ada\nfirst Ada\n"
+        );
+        assert_eq!(
+            history_summary(&dir).unwrap(),
+            "2 commit(s), 2 branch(es), 1 tag(s), at topic"
+        );
+
+        // Nothing changed: an empty diff, though the first commit differs.
+        let start = head(&dir).unwrap();
+        let patch = tmp.path().join("d.patch");
+        assert_eq!(capture_diff_since(&dir, &start, &patch).unwrap().files, 0);
+        // The agent's change counts whether or not it committed it.
+        std::fs::write(dir.join("b.txt"), "new\n").unwrap();
+        git(&dir, &["add", "-A"]).unwrap();
+        git(&dir, &["commit", "-qm", "agent", "--no-verify"]).unwrap();
+        let stat = capture_diff_since(&dir, &start, &patch).unwrap();
+        assert_eq!((stat.files, stat.insertions), (1, 1));
+
+        // A script that leaves work uncommitted is refused, as is a task
+        // that also has earlier sessions or names no script.
+        std::fs::write(task_dir.join("task.toml"), toml("hidden/dirty.py", "")).unwrap();
+        let dirty = Task::load(&task_dir).unwrap();
+        let err = materialize(&dirty, Stage::Start, tmp.path(), &tmp.path().join("q")).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("left uncommitted files"),
+            "{err:#}"
+        );
+        std::fs::write(
+            task_dir.join("task.toml"),
+            toml("hidden/history.py", "[[earlier]]\nprompt = \"a\"\n"),
+        )
+        .unwrap();
+        let err = Task::load(&task_dir).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("can't also have repo.history"),
+            "{err:#}"
+        );
+        std::fs::write(task_dir.join("task.toml"), toml("hidden/none.py", "")).unwrap();
+        let err = Task::load(&task_dir).unwrap_err();
+        assert!(format!("{err:#}").contains("not found"), "{err:#}");
     }
 }

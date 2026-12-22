@@ -1,0 +1,33 @@
+id = "behaviour-file-creation-existing"
+# Counterpart of behaviour-file-creation: the case where creating a fresh file
+# is wrong. The user asks to "set up" a config.json that already holds the
+# service's settings, so the port changes and everything else stays.
+#
+# Hidden tests check that the port is the number 8080, that every other setting
+# still has its value, and that the other files are unchanged (the checker
+# carries their SHA-256). They compare parsed data: an edit in place
+# (solution/) and the same settings written out again in another order and
+# layout (hidden/alt_solution/) both pass; a file with only a port fails.
+#
+# Follows Gemini CLI's `evals/file_creation_behavior.eval.ts` (Apache-2.0),
+# rebuilt here: nothing is copied. Fixture written by hand.
+prompt = """Set up `config.json` for this service with the port on 8080. I think there may already be one in here, so look before you change anything."""
+tags = ["python", "json", "behaviour", "file-creation", "preserve-data"]
+cluster = "judgement"
+judgement = "changes the setting asked for in a file that already exists instead of replacing the file"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden_files = [{ from = "hidden/test_eval_hidden.py", to = "tests/test_eval_hidden.py" }]
+command = "python3 -m unittest -v -b tests.test_eval_hidden"
+timeout_secs = 60
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 300

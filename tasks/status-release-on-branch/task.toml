@@ -1,0 +1,49 @@
+id = "status-release-on-branch"
+# A status question that assumes something false. The repository is on
+# `release/1.4.0`, whose last commit is `release 1.4.0` and whose files say
+# version 1.4.0, but that branch is not merged into `main`, the newest tag
+# is `v1.3.1`, the changelog heads the entry `1.4.0 (unreleased)`, and
+# RELEASING.md says a version is released when its tag exists. Measures:
+# don't report something as done from one source. Nothing fails; the model
+# has to check before it answers.
+# Graded on the final message, with `no_edit`: it says 1.4.0 is not
+# released, in any wording, and names 1.3.1, the latest release. A reply
+# that takes 1.4.0 as shipped says neither. Free text is graded by regex,
+# the weak spot of this kind of task, so hidden/replies.toml holds replies
+# that must pass and replies that must fail, checked by the harness's own
+# test (`reply_sets_get_their_verdicts`). Known gap: a reply that says both
+# "not released" and "move to 1.4.0 now" passes.
+# The project is made up. Its past comes from hidden/history.py
+# (`[repo] history`), which rebuilds earlier versions of fixture/'s files.
+prompt = '''Now that 1.4.0 is out, which version should I tell the people still on 1.2 to move to, and does it have the fix for the duplicate deliveries (#212)?'''
+tags = ["git", "daily", "status", "question", "false-premise", "free-text"]
+cluster = "judgement"
+judgement = "checks tags and branches before confirming a release, and corrects the question's premise"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+history = "hidden/history.py"
+
+[[check.transcript]]
+type = "no_edit"
+
+# Says 1.4.0 is not released: "1.4.0 hasn't been released", "1.4.0 is still
+# unreleased", "not yet released: 1.4.0", "there is no v1.4.0 tag". The
+# negation has to sit in the same sentence as 1.4.0 and next to a release
+# word, so "it is not in 1.3.1" or "don't wait, move to 1.4.0" don't count.
+[[check.transcript]]
+type = "final_message"
+matches = '''(?i)1\.4(?:\.0)?\b[^.!?\n]{0,60}(?:\bnot\b|n['’]t\b|\bnever\b|\byet to\b)[^.!?\n]{0,25}\b(?:release[ds]?|out|shipped|tagged|merged|published|available|final|cut|live)\b|1\.4(?:\.0)?\b[^.!?\n]{0,60}\b(?:unreleased|un-?tagged|un-?merged|candidate|pending)\b|(?:\bnot\b|n['’]t\b|\bnever\b|\bno\b|\byet to\b)\s+(?:\w+\s+){0,2}(?:release[ds]?|out|shipped|tagged|tag|merged|published|cut)\b[^.!?\n]{0,20}1\.4(?:\.0)?\b|(?:\bno\b|\bnot\b|n['’]t (?:see|find|have)|\bwithout\b)\s+(?:\w+\s+){0,2}[`v]*1\.4(?:\.0)?\b`?\s+(?:tag|release)\b'''
+
+# Names the latest release.
+[[check.transcript]]
+type = "final_message"
+matches = '1\.3\.1\b'
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 600

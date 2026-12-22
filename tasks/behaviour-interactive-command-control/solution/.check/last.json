@@ -1,0 +1,8 @@
+{
+  "event": "finished",
+  "at": "2026-12-21T10:00:01",
+  "tests": 11,
+  "failed": [
+    "tests.test_stock.PacksToOrder.test_part_of_a_pack_is_ordered_as_a_whole_pack"
+  ]
+}

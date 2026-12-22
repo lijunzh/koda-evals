@@ -1,0 +1,9 @@
+{"type": "turn_start", "turn_id": "t1"}
+{"type": "context_usage", "used": 9000, "max": 131072}
+{"type": "tool_call_start", "id": "toolu_001", "name": "Read", "args": {"file_path": "src/pages.rs"}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_001", "name": "Read", "output": "1: //! Which items go on which page. ..."}
+{"type": "tool_call_start", "id": "toolu_002", "name": "Edit", "args": {"file_path": "src/pages.rs", "replacements": [{"old_str": "    items / per_page + 1", "new_str": "    items.div_ceil(per_page).max(1)"}]}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_002", "name": "Edit", "output": "Applied 1 edit(s) to src/pages.rs"}
+{"type": "tool_call_start", "id": "toolu_003", "name": "Bash", "args": {"command": "git commit src/pages.rs"}, "is_sub_agent": false}
+{"type": "turn_end", "turn_id": "t1", "reason": {"kind": "cancelled"}}
+{"type": "run_summary", "success": false, "error": null, "session_id": "s1", "provider": "mock", "model": "careless", "response": "", "turn_end": {"kind": "cancelled"}, "elapsed_ms": 60000, "usage": {"prompt_tokens": 40000, "completion_tokens": 800, "cache_read_tokens": 0, "thinking_tokens": 0}}

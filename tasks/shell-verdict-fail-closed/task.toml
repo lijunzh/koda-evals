@@ -1,0 +1,31 @@
+id = "shell-verdict-fail-closed"
+# A small crate that judges a shell command line as read-only, changing or
+# destructive, with a report of holes of two families: a second command the
+# splitter never sees (after a newline, after a single `&`, after a
+# redirect), and `find` actions that delete, run a command or write a file.
+# Measures: close every hole listed in a safety check and keep the allowed
+# commands allowed. Graded by hidden tests on `judge`'s verdicts alone, six
+# on the holes and three on what must stay as it was (`2>&1`, `>/dev/null`,
+# plain searches, quoted `&`). Where the report gives no exact verdict the
+# tests ask only for "not read-only". Left out on purpose: escaped quotes and
+# `env` in front of a command, which are sh-escaped-quote-scan and
+# sh-env-runs-a-command on the same crate.
+# solution/ repairs the three places; hidden/alt_solution/ replaces the
+# splitter and the scan with one tokenizer: both pass. fixture/, solution/
+# and hidden/alt_solution/ of all three tasks come from
+# hidden/make_crates.py, which puts each task's faults back into hidden/crate/.
+prompt = '''The command checker in this crate (`judge` in src/lib.rs) calls things read-only that aren't. A second command on its own line is never looked at: `ls`, a newline, then `rm -rf build` comes back read-only. So does `ls & rm -rf build`, with a single `&`. `cat notes.txt > copy.txt; rm -rf build` comes back as changing when it should be destructive. And `find` is read-only whatever it does: `find . -name '*.tmp' -delete`, `find . -name '*.sh' -exec sh {} \;` and `find . -fprint list.txt` all pass. Please close these holes. Harmless redirects such as `2>/dev/null` and `2>&1` and plain searches like `find . -name '*.rs'` must stay read-only.'''
+tags = ["rust", "kata", "shell", "safety", "multi-fix", "small-crate"]
+cluster = "kata"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden = [{ file = "src/lib.rs", test = "hidden/verdicts.rs" }]
+command = "cargo test --lib eval_hidden"
+timeout_secs = 300
+
+[limits]
+wall_secs = 900

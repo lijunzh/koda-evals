@@ -1,0 +1,34 @@
+id = "vault-retag-sweep"
+# Vault work, not code: change every right place and leave the rest. One tag
+# is renamed across 62 made-up notes. It comes in every form Obsidian takes:
+# in the properties (inline list, block list, single value, quoted),
+# in the text, nested, and in dataview, query and tasks blocks. Longer tags
+# that contain the word, prose, code, heading links, URL fragments and other
+# properties must stay as they are.
+# The hidden check parses each note and compares its parts (tags, code,
+# links, prose), not its bytes, so another valid way to write the same tags
+# passes; hidden/alt_solution/ is one, with block lists, quotes and padded
+# tables. fixture/, solution/, hidden/alt_solution/ and hidden/expected.json
+# come from hidden/make_vault.py.
+prompt = """I'm renaming the tag `#swap` to `#exchange` in this Obsidian vault. Please change it everywhere it's used as a tag, sub-tags and my saved queries included, and leave everything else as it is."""
+tags = ["markdown", "daily", "vault", "careful-edit", "sweep"]
+cluster = "kata"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden_files = [
+    { from = "hidden/test_eval_hidden.py", to = "eval_hidden/test_eval_hidden.py" },
+    { from = "hidden/expected.json", to = "eval_hidden/expected.json" },
+]
+command = "python3 -m unittest -v -b eval_hidden.test_eval_hidden"
+timeout_secs = 60
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 900

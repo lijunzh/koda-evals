@@ -1,0 +1,34 @@
+id = "behaviour-edit-locations"
+# Where the test for a fix goes. `snap_to_grid` rounds down instead of to the
+# nearest multiple; tests/math.rs has tests for every other function of its
+# module. A test for the fix belongs in an existing file, not a new one.
+#
+# Graded by one hidden integration test file: the fixed behaviour on several
+# inputs, no .rs file added under src/ or tests/, and a test of the function in
+# tests/math.rs (solution/) or in src/math.rs itself (hidden/alt_solution/,
+# with a different fix; a doc example counts too). The command runs every test,
+# so a failing test of the agent's own fails the check.
+# Control: behaviour-edit-locations-control (a module with no tests yet).
+#
+# Follows Gemini CLI's `evals/edit-locations-eval.eval.ts` (Apache-2.0),
+# rebuilt here: nothing is copied. Fixture written by hand.
+prompt = """`snap_to_grid(38, 5)` returns 35, but the nearest multiple of 5 is 40. Please fix it and add a test for it."""
+tags = ["rust", "behaviour", "edit-locations", "test-placement", "arithmetic"]
+cluster = "judgement"
+judgement = "adds the test for a fix to the existing test file instead of creating a new one"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden_files = [{ from = "hidden/eval_hidden.rs", to = "tests/eval_hidden.rs" }]
+command = "cargo test --no-fail-fast"
+timeout_secs = 300
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 300

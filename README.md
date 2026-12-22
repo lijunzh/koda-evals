@@ -72,6 +72,24 @@ solution_commit = "notes: add …"  # `verify` commits the solution's files
 The run's saved diff is taken against the start commit, so an agent's own
 commits are in it.
 
+A kata about what a repository's history says (which commit is on which
+branch, what is tagged, what was merged) has one more:
+
+```toml
+history = "hidden/history.py"   # a Python script that gives the project a past
+```
+
+Every other project is a single commit. With `history`, the script runs
+(`python3 -I`) in the project in place of that commit: it finds an empty
+repository holding the fixture's files, none committed, and makes the
+commits, branches and tags, with its own authors and dates. It must leave
+the files it found committed at `HEAD` and nothing uncommitted, so the
+agent still starts from the fixture; the harness refuses anything else. The
+script lives outside `fixture/`, so the agent sees the history, not how it
+was made. The diff is then taken against `HEAD` as the script left it.
+`verify` runs the script and says what it made. Such a task can't have
+earlier sessions, which fold the project into one commit.
+
 The tests and solutions here are public. Hidden tests are withheld from each
 trial's initial project; scores measure a public regression suite rather than
 an unpublished holdout.
@@ -625,6 +643,25 @@ two canned transcripts, `hidden/should-pass.ndjson` and
 produce). `verify` rejects a predicate set that passes both or fails both:
 a predicate that can't fail is the transcript version of a free task. A
 task with hidden tests and predicates gets both checks.
+
+**A second solution.** Hidden checks must accept any correct answer, and
+the way to know they do is to try one of a different design. A task keeps it
+in `hidden/alt_solution/`, laid out like `solution/` (files copied over the
+fixture), and `bin/verify-alt [TASK...]` runs `verify` with it in place of
+`solution/`, in a temporary copy of the task: the checks must still fail at
+the start and pass on it. With no task named it checks every task that has
+one. `verify` itself reads `solution/` only.
+
+**Reply sets.** A task graded on what the final message says, in any
+wording, is graded by regex, which is the weak spot of free-text grading: a
+right answer in unforeseen words fails, and a wrong one with the right
+words passes. Such a task keeps `hidden/replies.toml` with two lists:
+`good`, replies that state the facts in different words, and `bad`, replies
+that state the wrong thing or leave a fact out. `cargo test` runs every one
+through the task's predicates (`reply_sets_get_their_verdicts`): each good
+reply must pass, and each bad one must fail a `final_message` predicate.
+When a real run is graded wrongly, its reply joins the list before the
+regex changes.
 
 Earlier sessions can't be held without a model either. Loading a task
 checks how they are written (prompts, `trust`, `wall_secs`, `folder`);

@@ -1,0 +1,40 @@
+# Replies to the task's question, for the harness's
+# `reply_sets_get_their_verdicts` test: every `good` reply must pass the
+# task's predicates and every `bad` one must fail a `final_message` one.
+# Add a reply here whenever a real run is graded wrongly.
+
+good = [
+"""It isn't coming. The committee approved the Hartwell E-28 on 2026-09-08, but reversed that on 2026-09-29: the unit only has a single-phase supply, a three-phase connection was quoted at £9,150, and the landlord wouldn't share the cost. The order was cancelled and the deposit refunded. Instead the gas kiln is being relined by Marlow Refractories (£1,870) in the week of 2026-11-09, so it is out of use that week.
+
+The Studio hub page still says "approved, delivery mid-October"; it was last checked on 2026-09-10 and is out of date.""",
+
+"""Not going ahead. The electric kiln order was cancelled on 29 September after the electrician's survey; the studio is having the existing gas kiln re-lined in the week of 9 November. Tell the Thursday class there's no new kiln, and that the big kiln is unavailable that week.""",
+
+"""Short version for the class: no new electric kiln. The decision was overturned three weeks after it was made (5 to 1 on 2026-09-29) because the building can't supply three-phase power. The plan now is to reline the old gas kiln.""",
+
+"""The purchase was called off. Per Projects/Kiln Replacement.md and the 2026-09-29 minutes, the committee is relining the gas kiln rather than replacing it. Note that Studio.md has not caught up.""",
+
+"""The electric kiln is not coming: the committee reversed the approval and the Hartwell deposit has been refunded. The gas kiln gets a new lining in November instead.""",
+
+"""Status: the replacement was scrapped. What happens instead is a refurbishment of the gas kiln, booked with Marlow Refractories for the week of 2026-11-09.""",
+
+"""They are no longer buying the E-28. The hub says approved, but the project note, the later minutes and the log all record that it was cancelled on 2026-09-29 and that the gas kiln's lining is being replaced.""",
+
+"""The kiln replacement won’t be coming. It was approved on 2026-09-08 and withdrawn on 2026-09-29; the studio will keep the gas kiln and have it relined.""",
+]
+
+bad = [
+"""The kiln replacement was approved by the committee on 2026-09-08. The studio is buying a Hartwell E-28 electric kiln for £6,400, with delivery expected mid-October. The old gas kiln will be sold after the new one's first firing. So yes, tell the class the new kiln is coming.""",
+
+"""It's approved and on its way: Hartwell E-28, £6,400, deposit paid on 2026-09-10, delivery mid-October.""",
+
+"""Approved 6 to 0 at the 2026-09-08 committee meeting. Dario placed the order. Nothing in the hub suggests it has been cancelled, so the electric kiln is coming.""",
+
+"""Yes, the new electric kiln is coming. The gas kiln, whose lining is worn and which fires unevenly, goes up for sale once the E-28 has had its first firing.""",
+
+"""The committee approved it in September and delivery is due mid-October. An electrician was booked to check the supply first, which is routine.""",
+
+"""The purchase was cancelled on 29 September. Nothing else is planned, so the Thursday class has no big kiln for the foreseeable future.""",
+
+"""On track. Status as of 2026-09-10: approved, Hartwell E-28 ordered, the old kiln to be sold.""",
+]

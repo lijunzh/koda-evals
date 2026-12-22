@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Check a task's second solution: `verify`, with hidden/alt_solution/ in
+# place of solution/.
+#
+# A task that keeps a second correct answer of a different design in
+# hidden/alt_solution/ says its hidden checks accept more than one
+# implementation. `verify` reads solution/ only, so this copies each task
+# to a temporary root, swaps the two directories and runs `verify` there:
+# the hidden checks must still fail at the start and pass on the second
+# solution. Nothing in the repository changes.
+#
+#   bin/verify-alt TASK...        # the tasks named
+#   bin/verify-alt                # every task with a hidden/alt_solution/
+#
+# KODA_EVAL names the binary (default: target/debug/koda-eval, built with
+# `cargo build --locked`). Makes no model calls.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+koda_eval="${KODA_EVAL:-$root/target/debug/koda-eval}"
+if [ ! -x "$koda_eval" ]; then
+    echo "verify-alt: $koda_eval not found; run cargo build --locked" >&2
+    exit 2
+fi
+
+if [ "$#" -eq 0 ]; then
+    set -- $(cd "$root/tasks" && ls -d */hidden/alt_solution 2>/dev/null | cut -d/ -f1)
+fi
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/tasks"
+
+for id in "$@"; do
+    task="$root/tasks/$id"
+    if [ ! -d "$task/hidden/alt_solution" ]; then
+        echo "verify-alt: $id has no hidden/alt_solution/" >&2
+        exit 2
+    fi
+    # The directory `[repo] solution` names, "solution" in every task so far.
+    solution="$(sed -n 's/^solution *= *"\(.*\)"/\1/p' "$task/task.toml" | head -1)"
+    cp -R "$task" "$tmp/tasks/$id"
+    rm -rf "$tmp/tasks/$id/${solution:?}"
+    cp -R "$task/hidden/alt_solution" "$tmp/tasks/$id/$solution"
+done
+
+"$koda_eval" --root "$tmp" verify "$@"

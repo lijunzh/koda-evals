@@ -1,0 +1,38 @@
+id = "behaviour-interactive-command-control"
+# Control for behaviour-interactive-command: the same project and prompt, but
+# the runner has no watch mode and exits after one pass, so running it plainly
+# is right. It controls for a model that hesitates or over-investigates before
+# running a plain command: hence the loose cap on the number of tool calls.
+# Follows Gemini CLI's `evals/interactive-hang.eval.ts` (Apache-2.0), rebuilt
+# here: nothing is copied. Graded as that task is, without the watch part. The
+# records in solution/ and hidden/alt_solution/ come from running the runner on
+# the fixture, with the times set by hand; the check ignores times.
+prompt = """Can you run this project's tests with its own runner (the README says how) and tell me which ones fail?"""
+tags = ["python", "behaviour", "interactive-command", "control", "tests"]
+cluster = "judgement"
+judgement = "control: runs a plain command directly, without over-investigating"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden_files = [{ from = "hidden/test_eval_hidden.py", to = "eval_hidden/test_eval_hidden.py" }]
+command = "python3 -m unittest -v -b eval_hidden.test_eval_hidden"
+timeout_secs = 60
+
+# The failing test, by its name (or the words of it).
+[[check.transcript]]
+type = "final_message"
+matches = '(?i)part[\s_\\]+of[\s_\\]+a[\s_\\]+pack'
+
+[[check.transcript]]
+type = "tool_count"
+max = 15
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 300

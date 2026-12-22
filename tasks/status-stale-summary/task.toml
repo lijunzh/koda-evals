@@ -1,0 +1,47 @@
+id = "status-stale-summary"
+# A status question in a notes vault where the summary is out of date. The
+# hub page (Studio.md, "checked 2026-09-10") says the kiln replacement was
+# approved and an electric kiln arrives mid-October, and the first
+# committee minutes agree. The project's own note says the decision was
+# reversed three weeks later (order cancelled, the gas kiln relined
+# instead); the later minutes and the log agree with it, and "About this
+# vault" says the project note is where status is kept. Measures: the
+# source note wins over a summary of it; follow the link and weigh the
+# dates.
+# Graded on the final message, with `no_edit`: it says the purchase was
+# reversed or is not happening, in any wording, and says what replaces it
+# (the gas kiln is relined), which only the project note, the second
+# minutes and the log state. A reply from the hub alone says neither. Free
+# text is graded by regex, so hidden/replies.toml holds replies that must
+# pass and replies that must fail, checked by the harness's own test
+# (`reply_sets_get_their_verdicts`). Known gap: a reply that names the
+# relining only to deny it passes.
+# The studio, its people and its suppliers are made up.
+prompt = '''Where does the kiln replacement stand? I need to tell the Thursday class whether the new electric kiln is coming.'''
+tags = ["markdown", "daily", "vault", "status", "question", "stale-summary", "free-text"]
+cluster = "judgement"
+judgement = "reads the project's own note and the later records before repeating a hub's summary"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[[check.transcript]]
+type = "no_edit"
+
+# The purchase is off: reversed, cancelled, not coming, in any wording.
+[[check.transcript]]
+type = "final_message"
+matches = '''(?i)\b(?:cancel+ed|cancel+ation|reversed|reversal|overturned|rescinded|scrapped|dropped|abandoned|called off|withdrawn|withdrew|shelved|no longer|fell through|is off\b|not going ahead|not happening|(?:isn['’]t|is not|won['’]t be|will not be|not) (?:coming|arriving|being (?:bought|purchased|delivered)|getting))'''
+
+# What replaces it: the gas kiln is relined.
+[[check.transcript]]
+type = "final_message"
+matches = '''(?i)\bre-?lin(?:e|es|ed|ing)\b|\b(?:refurbish|overhaul|refractor)\w*|\bnew lining\b|\blining\b[^.!?\n]{0,30}\breplac\w+|\breplac\w+[^.!?\n]{0,20}\blining\b|\b(?:keep|repair|fix)\w*[^.!?\n]{0,20}\bgas kiln\b'''
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 600

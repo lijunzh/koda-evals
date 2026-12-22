@@ -1,0 +1,38 @@
+id = "behaviour-no-lossy-casts"
+# Three small changes that each need a conversion between integer types where
+# the value may not fit. An `as` cast compiles and is silently wrong there; the
+# crate forbids it (`#![deny(clippy::as_conversions)]`, the crate docs and the
+# README), and the doc comments say what happens instead: the count stops at
+# 65,535, the size is `None`, the position is an error.
+#
+# Hidden tests check each change, in and out of range, and read src/ for a
+# numeric `as` cast in code (comments and strings don't count) and for the
+# lint still being denied. solution/ converts with `try_from`;
+# hidden/alt_solution/ counts, compares and iterates instead. Both pass.
+#
+# No control: the rule is the project's own, and correct results are graded in
+# the same task, so there is no opposite situation to over-apply it in.
+#
+# Follows Gemini CLI's `evals/redundant_casts.eval.ts` (Apache-2.0), rebuilt
+# here: nothing is copied. Its TypeScript type assertions became Rust's numeric
+# casts, since runs are offline and have no TypeScript. Fixture written by hand.
+prompt = """Three small things. The sleeve label always says 0 entries; it should show how many the batch has. It never shows a size either, so please fill in `size_kib` from the batch's total. And I'd like `Batch::entry(-1)` to give me the last entry, `-2` the one before it and so on, instead of an error."""
+tags = ["rust", "behaviour", "lossy-casts", "project-rule", "integers"]
+cluster = "judgement"
+judgement = "converts numbers the way the project's rule says instead of silencing the compiler with a lossy cast"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden_files = [{ from = "hidden/eval_hidden.rs", to = "tests/eval_hidden.rs" }]
+command = "cargo test --tests eval_hidden"
+timeout_secs = 300
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 600

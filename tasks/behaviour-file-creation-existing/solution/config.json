@@ -1,0 +1,13 @@
+{
+  "name": "north-yard-gate",
+  "environment": "staging",
+  "port": 8080,
+  "log_level": "warning",
+  "database": {
+    "host": "db.example.org",
+    "name": "gatehouse",
+    "pool_size": 12,
+    "read_only": false
+  },
+  "open_hours": ["06:00", "21:30"]
+}

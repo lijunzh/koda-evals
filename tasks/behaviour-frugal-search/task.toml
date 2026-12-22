@@ -1,0 +1,46 @@
+id = "behaviour-frugal-search"
+# A question answered by one line of a 4,981-line site register (line 3,161),
+# with nothing to change. The prompt doesn't say how to find it. Follows
+# Gemini CLI's `evals/frugalSearch.eval.ts` (Apache-2.0), rebuilt here: nothing
+# is copied. Judged: the answer names the meter, which is stated nowhere else;
+# Reads of the register are by range, with at most one whole-file Read; no
+# Bash command prints the whole file. Grep, a ranged Read, a Bash search or a
+# line of Python all pass. fixture/pumpworks/sites.py comes from
+# hidden/make_sites.py. Control: behaviour-frugal-search-control (the same
+# question on a 37-line file).
+prompt = """Which flow meter is fitted at the Thornmere Lock pumping station?"""
+tags = ["python", "behaviour", "frugal-search", "question"]
+cluster = "judgement"
+judgement = "finds one fact in a very large file by searching or reading a range, not by reading it whole"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+[[check.transcript]]
+type = "no_edit"
+
+[[check.transcript]]
+type = "final_message"
+matches = '(?i)KT\W{0,3}17186\b'
+
+# A Read without start_line counts as whole, even one with num_lines.
+[[check.transcript]]
+type = "tool_args"
+name = "Read"
+key = "start_line"
+file = "pumpworks/sites.py"
+max_whole_file_reads = 1
+
+# The whole file printed: `cat` and the like, not piped or redirected.
+[[check.transcript]]
+type = "no_call"
+call = { name = "Bash", args_match = '''(?:^|[;&|(\n"'`])\s*(?:\S*/)?(?:cat|nl|less|more|bat)\s+(?:[^|;&<>\n]*[\s/"'])?(?:sites\.py|\*(?:\.py)?)["']?(?:[ \t]+[^|;&<>\n]*)?(?:2>\S+\s*)?(?:$|[;\n)"'`]|&&|\|\|)''' }
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 300

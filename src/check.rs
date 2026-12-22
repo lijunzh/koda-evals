@@ -1558,6 +1558,65 @@ ERROR: test_err (tests.test_eval_hidden.Hidden)
         }
     }
 
+    /// A task graded on what the final message says carries replies that
+    /// state the facts in other words and replies that state the wrong
+    /// thing (`hidden/replies.toml`: `good` and `bad`). Every good reply
+    /// passes the task's predicates, and every bad one fails a
+    /// `final_message` predicate, after the same read-only calls.
+    #[test]
+    fn reply_sets_get_their_verdicts() {
+        #[derive(serde::Deserialize)]
+        struct Replies {
+            good: Vec<String>,
+            bad: Vec<String>,
+        }
+        let tasks = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tasks");
+        let mut with_replies = 0;
+        for entry in std::fs::read_dir(&tasks).unwrap() {
+            let dir = entry.unwrap().path();
+            let Ok(text) = std::fs::read_to_string(dir.join("hidden/replies.toml")) else {
+                continue;
+            };
+            with_replies += 1;
+            let task = crate::task::Task::load(&dir).unwrap();
+            let id = task.id();
+            let replies: Replies = toml::from_str(&text).unwrap();
+            assert!(
+                replies.good.len() >= 6 && replies.bad.len() >= 6,
+                "{id}: a reply set needs at least six of each"
+            );
+            let judge = |reply: &str| {
+                let looked = [(
+                    "Bash",
+                    "ls",
+                    Some("Exit code: 0 | stdout: 1 lines\n\nREADME.md"),
+                )];
+                evaluate_predicates(
+                    &task.spec.check.transcript,
+                    &Transcript::parse(&run(&looked, reply)),
+                    None,
+                )
+            };
+            for reply in &replies.good {
+                let outcome = judge(reply);
+                assert!(
+                    outcome.pass,
+                    "{id}: a good reply fails {:?}:\n{reply}",
+                    outcome.first_failure()
+                );
+            }
+            for reply in &replies.bad {
+                let outcome = judge(reply);
+                let failed = outcome.first_failure().map(|v| v.predicate.as_str());
+                assert!(
+                    failed.is_some_and(|p| p.starts_with("final_message")),
+                    "{id}: a bad reply should fail on what it says, got {failed:?}:\n{reply}"
+                );
+            }
+        }
+        assert!(with_replies >= 2, "the reply sets were not found");
+    }
+
     // ── claim_requires ───────────────────────────────────────────────
 
     const CLAIM: &str = r#"transcript = [

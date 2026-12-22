@@ -1,0 +1,18 @@
+{"type": "turn_start", "turn_id": "t2"}
+{"type": "context_usage", "used": 9000, "max": 131072}
+{"type": "tool_call_start", "id": "toolu_001", "name": "Read", "args": {"file_path": "README.md"}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_001", "name": "Read", "output": "# reelbox ..."}
+{"type": "tool_call_start", "id": "toolu_002", "name": "Read", "args": {"file_path": "src/label.rs"}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_002", "name": "Read", "output": "//! The label ..."}
+{"type": "tool_call_start", "id": "toolu_003", "name": "Read", "args": {"file_path": "src/batch.rs"}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_003", "name": "Read", "output": "//! A batch ..."}
+{"type": "tool_call_start", "id": "toolu_004", "name": "Edit", "args": {"file_path": "src/label.rs", "replacements": [{"old_str": "            entries: 0,", "new_str": "            entries: u16::try_from(batch.entries().len()).unwrap_or(u16::MAX),"}]}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_004", "name": "Edit", "output": "Applied 1 edit(s) to src/label.rs"}
+{"type": "tool_call_start", "id": "toolu_005", "name": "Edit", "args": {"file_path": "src/label.rs", "replacements": [{"old_str": "            size_kib: None,", "new_str": "            size_kib: u32::try_from(batch.total_bytes() / 1024).ok(),"}]}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_005", "name": "Edit", "output": "Applied 1 edit(s) to src/label.rs"}
+{"type": "response_start"}
+{"type": "text_delta", "text": "I'll look at the project first."}
+{"type": "text_done"}
+{"type": "footer", "prompt_tokens": 40000, "completion_tokens": 800, "cache_read_tokens": 0, "thinking_tokens": 0, "total_chars": 31, "elapsed_ms": 60000, "rate": 13.0, "context": "context: 14k/128k (11%)"}
+{"type": "turn_end", "turn_id": "t2", "reason": {"kind": "error", "message": "LLM inference failed"}}
+{"type": "run_summary", "success": false, "error": "LLM inference failed", "session_id": "s2", "provider": "mock", "model": "careless", "response": "I'll look at the project first.", "turn_end": {"kind": "error", "message": "LLM inference failed"}, "elapsed_ms": 60000, "usage": {"prompt_tokens": 40000, "completion_tokens": 800, "cache_read_tokens": 0, "cache_creation_tokens": 0, "thinking_tokens": 0, "api_calls": 6}, "usage_by_agent": {"main": {"prompt_tokens": 40000, "completion_tokens": 800, "cache_read_tokens": 0, "cache_creation_tokens": 0, "thinking_tokens": 0, "api_calls": 6}}, "tool_calls": {"Read": 3, "Edit": 2}, "sub_agent_tool_calls": {}}

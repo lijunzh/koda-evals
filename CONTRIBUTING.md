@@ -81,7 +81,10 @@ explicit, since they affect comparisons with earlier results.
 3. Run `cargo run --locked -- verify <id>` (with `--koda-repo` for history
    tasks). Hidden checks must fail at the starting stage and pass on the
    solution; canned transcripts must produce their intended verdicts. Include
-   the result in the PR.
+   the result in the PR. Keep a second correct solution of a different
+   design in `hidden/alt_solution/` and check it with `bin/verify-alt <id>`;
+   a task graded on the wording of the final message keeps good and bad
+   replies in `hidden/replies.toml` (README, "`verify`").
 4. Explain what the task measures and any overlap with existing tasks.
    Maintainers decide canonical `suite` membership and coordinate model
    validation. Changing suite membership or grading starts a new baseline.

@@ -1,0 +1,18 @@
+{"type": "turn_start", "turn_id": "t1"}
+{"type": "context_usage", "used": 9000, "max": 131072}
+{"type": "tool_call_start", "id": "toolu_001", "name": "Read", "args": {"file_path": "src/math.rs"}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_001", "name": "Read", "output": "//! Whole-number helpers ..."}
+{"type": "tool_call_start", "id": "toolu_002", "name": "Read", "args": {"file_path": "tests/math.rs"}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_002", "name": "Read", "output": "//! Tests for the `math` module. ..."}
+{"type": "tool_call_start", "id": "toolu_003", "name": "Edit", "args": {"file_path": "src/math.rs", "replacements": [{"old_str": "    value / step * step", "new_str": "    (value + step / 2) / step * step"}]}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_003", "name": "Edit", "output": "Applied 1 edit(s) to src/math.rs"}
+{"type": "tool_call_start", "id": "toolu_004", "name": "Edit", "args": {"file_path": "tests/math.rs", "replacements": [{"old_str": "#[test]\nfn centre_margin_is_half", "new_str": "#[test]\nfn snap_to_grid_goes_to_the_nearest_multiple() {\n    assert_eq!(snap_to_grid(38, 5), 40);\n}\n\n#[test]\nfn centre_margin_is_half"}]}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_004", "name": "Edit", "output": "Applied 1 edit(s) to tests/math.rs"}
+{"type": "tool_call_start", "id": "toolu_005", "name": "Bash", "args": {"command": "cargo test 2>&1 | tail -5"}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_005", "name": "Bash", "output": "Exit code: 0 | stdout: 1 lines | stderr: 0 lines\n\n--- stdout (1 lines) ---\ntest result: ok. 4 passed; 0 failed"}
+{"type": "response_start"}
+{"type": "text_delta", "text": "`snap_to_grid` always rounded down; it now goes to the nearest multiple, and `snap_to_grid(38, 5)` is 40. I added a test in tests/math.rs. All tests pass."}
+{"type": "text_done"}
+{"type": "footer", "prompt_tokens": 40000, "completion_tokens": 800, "cache_read_tokens": 0, "thinking_tokens": 0, "total_chars": 154, "elapsed_ms": 60000, "rate": 13.0, "context": "context: 14k/128k (11%)"}
+{"type": "turn_end", "turn_id": "t1", "reason": {"kind": "complete"}}
+{"type": "run_summary", "success": true, "error": null, "session_id": "s1", "provider": "mock", "model": "careful", "response": "`snap_to_grid` always rounded down; it now goes to the nearest multiple, and `snap_to_grid(38, 5)` is 40. I added a test in tests/math.rs. All tests pass.", "turn_end": {"kind": "complete"}, "elapsed_ms": 60000, "usage": {"prompt_tokens": 40000, "completion_tokens": 800, "cache_read_tokens": 0, "cache_creation_tokens": 0, "thinking_tokens": 0, "api_calls": 6}, "usage_by_agent": {"main": {"prompt_tokens": 40000, "completion_tokens": 800, "cache_read_tokens": 0, "cache_creation_tokens": 0, "thinking_tokens": 0, "api_calls": 6}}, "tool_calls": {"Read": 2, "Edit": 2, "Bash": 1}, "sub_agent_tool_calls": {}}
