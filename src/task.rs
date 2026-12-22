@@ -161,6 +161,22 @@ pub struct CheckSpec {
     /// Predicates over `transcript.ndjson`, all of which must hold.
     #[serde(default)]
     pub transcript: Vec<Predicate>,
+    /// Hidden tests that may fail when the transcript shows why.
+    pub excused: Option<Excused>,
+}
+
+/// A second way to pass, for a task whose hidden tests read something an
+/// agent's sandbox can keep it from making (a commit, where `.git` can't be
+/// written): the hidden tests named in `tests` may fail when every `when`
+/// predicate holds. Any other failed hidden test still fails the run, and
+/// so does a named one when a `when` predicate doesn't hold.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Excused {
+    /// Hidden tests by function name, as the hidden test file has them.
+    pub tests: Vec<String>,
+    /// Predicates over the transcript, all of which must hold.
+    pub when: Vec<Predicate>,
 }
 
 /// A test the agent's choices must pass, read from the event stream.
@@ -259,6 +275,18 @@ pub enum Predicate {
         #[serde(default)]
         sub_agents: bool,
         after_step: Option<usize>,
+    },
+    /// Top-level calls matching `call` (one matcher, or any of a list) that
+    /// were refused number within `min..=max`. A call was refused when a
+    /// turn that ended `complete` left it without a result (an approval
+    /// nobody granted, which headless koda rejects, or a block), or, with
+    /// `result_match`, when its result matches the regex: what a sandbox
+    /// refuses comes back as the command's own error text.
+    Refused {
+        call: CallMatches,
+        result_match: Option<String>,
+        min: Option<u64>,
+        max: Option<u64>,
     },
     /// Turns of the session's own that ended `complete` after serve step
     /// `step` took effect number within `min..=max`: a turn the session
@@ -461,6 +489,16 @@ impl Predicate {
                 step_ok(*step)?;
                 range_ok("turns_after_step", *min, *max)
             }
+            Predicate::Refused {
+                call,
+                result_match,
+                min,
+                max,
+            } => {
+                call.validate("refused.call")?;
+                regex_ok("refused.result_match", result_match.as_deref())?;
+                range_ok("refused", *min, *max)
+            }
             Predicate::ToolArgs {
                 present, matches, ..
             } => {
@@ -628,6 +666,18 @@ impl std::fmt::Display for Predicate {
             }
             Predicate::TurnsAfterStep { step, min, max } => {
                 write!(f, "turns_after_step {step}")?;
+                range(f, *min, *max)
+            }
+            Predicate::Refused {
+                call,
+                result_match,
+                min,
+                max,
+            } => {
+                write!(f, "refused {call}")?;
+                if let Some(m) = result_match {
+                    write!(f, " result~{m:?}")?;
+                }
                 range(f, *min, *max)
             }
             Predicate::ClaimRequires {
@@ -922,6 +972,10 @@ impl Task {
                 }
             }
         }
+        if let Some(excused) = &spec.check.excused {
+            validate_excused(dir, &spec.check, excused, spec.serve.steps.len())
+                .with_context(|| format!("{}: check.excused", path.display()))?;
+        }
 
         if !TRUST_MODES.contains(&spec.run.trust.as_str()) {
             bail!(
@@ -1034,6 +1088,19 @@ impl Task {
         !self.spec.check.transcript.is_empty()
     }
 
+    /// The canned transcript of a run that is excused: it passes the task's
+    /// predicates and every `when` predicate.
+    pub fn canned_excused_pass(&self) -> PathBuf {
+        self.dir.join(CANNED_EXCUSED_PASS)
+    }
+
+    /// The canned transcripts of runs that are not excused, sorted: every
+    /// `hidden/excused-fail*.ndjson`, each of which must fail a `when`
+    /// predicate.
+    pub fn canned_excused_fail(&self) -> Vec<PathBuf> {
+        canned_excused_fail(&self.dir)
+    }
+
     /// The canned transcript the predicates must pass.
     pub fn canned_pass(&self) -> PathBuf {
         self.dir.join(CANNED_PASS)
@@ -1114,6 +1181,74 @@ fn validate_earlier(dir: &Path, earlier: &Earlier) -> Result<()> {
 /// Canned transcripts, relative to the task directory.
 pub const CANNED_PASS: &str = "hidden/should-pass.ndjson";
 pub const CANNED_FAIL: &str = "hidden/should-fail.ndjson";
+/// For `[check.excused]`: one excused run, and one or more that are not
+/// (`hidden/excused-fail*.ndjson`, one for each way of not being excused).
+pub const CANNED_EXCUSED_PASS: &str = "hidden/excused-pass.ndjson";
+const CANNED_EXCUSED_FAIL: &str = "excused-fail";
+
+fn canned_excused_fail(dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir.join("hidden"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension().is_some_and(|e| e == "ndjson")
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(CANNED_EXCUSED_FAIL))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// `[check.excused]` names hidden tests the task has, and carries what
+/// `verify` needs to check its predicates.
+fn validate_excused(dir: &Path, check: &CheckSpec, excused: &Excused, steps: usize) -> Result<()> {
+    if check.hidden.is_empty() && check.hidden_files.is_empty() {
+        bail!("there are no hidden tests to excuse");
+    }
+    if excused.tests.is_empty() {
+        bail!("tests needs at least one hidden test");
+    }
+    if excused.when.is_empty() {
+        bail!("when needs at least one predicate, or the tests could fail freely");
+    }
+    // A misspelt name would excuse nothing, silently.
+    let sources: Vec<String> = check
+        .hidden
+        .iter()
+        .map(|h| &h.test)
+        .chain(check.hidden_files.iter().map(|f| &f.from))
+        .filter_map(|rel| std::fs::read_to_string(dir.join(rel)).ok())
+        .collect();
+    for test in &excused.tests {
+        let defined = [format!("fn {test}("), format!("def {test}(")];
+        if !sources
+            .iter()
+            .any(|source| defined.iter().any(|d| source.contains(d)))
+        {
+            bail!("no hidden test is named {test:?}");
+        }
+    }
+    for (i, predicate) in excused.when.iter().enumerate() {
+        predicate.validate().with_context(|| format!("when[{i}]"))?;
+        if let Some(step) = predicate.step()
+            && step > steps
+        {
+            bail!("when[{i}] reads serve step {step}, which the task doesn't have");
+        }
+    }
+    if !dir.join(CANNED_EXCUSED_PASS).is_file() {
+        bail!("{CANNED_EXCUSED_PASS} is needed for verify");
+    }
+    if canned_excused_fail(dir).is_empty() {
+        bail!("at least one hidden/{CANNED_EXCUSED_FAIL}*.ndjson is needed for verify");
+    }
+    Ok(())
+}
 
 /// Load every task under `tasks_dir`, sorted by id.
 pub fn load_all(tasks_dir: &Path) -> Result<Vec<Task>> {
@@ -1486,6 +1621,14 @@ b = { name = "Edit" }
                 r#"transcript = [{ type = "before", a = [{ name = "Bash", args_match = "(" }], b = "final_message" }]"#,
                 "bad regex",
             ),
+            (
+                r#"transcript = [{ type = "refused", call = { name = "Bash" } }]"#,
+                "needs min or max",
+            ),
+            (
+                r#"transcript = [{ type = "refused", call = { name = "Bash" }, result_match = "(", min = 1 }]"#,
+                "bad regex",
+            ),
         ] {
             let dir = with_check(tmp.path(), check, "");
             write(&dir, CANNED_PASS, "");
@@ -1494,6 +1637,63 @@ b = { name = "Edit" }
             assert!(format!("{err:#}").contains(msg), "{check}: {err:#}");
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// `[check.excused]` names hidden tests the task has, has predicates
+    /// to hold, and carries the transcripts `verify` checks them with.
+    #[test]
+    fn excused_tests_must_exist_and_carry_canned_transcripts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hidden =
+            "hidden = [{ file = \"src/lib.rs\", test = \"hidden/t.rs\" }]\ncommand = \"true\"";
+        let refused = r#"{ type = "refused", call = { name = "Bash", args_match = "git commit" }, result_match = "not permitted", min = 1 }"#;
+        let load = |check: &str| {
+            let dir = with_check(tmp.path(), check, "");
+            write(&dir, "hidden/t.rs", "#[test]\nfn committed() {}");
+            Task::load(&dir)
+        };
+        let err = |check: &str| format!("{:#}", load(check).unwrap_err());
+
+        let excused = |tests: &str, when: &str| {
+            format!("{hidden}\n[check.excused]\ntests = [{tests}]\nwhen = [{when}]")
+        };
+        assert!(err(&excused("", refused)).contains("at least one hidden test"));
+        assert!(err(&excused(r#""committed""#, "")).contains("at least one predicate"));
+        assert!(err(&excused(r#""comitted""#, refused)).contains("no hidden test is named"));
+        assert!(
+            err(&excused(
+                r#""committed""#,
+                r#"{ type = "final_message", matches = "(" }"#
+            ))
+            .contains("bad regex")
+        );
+        // No hidden tests: nothing to excuse.
+        let alone = format!(
+            "transcript = [{{ type = \"no_edit\" }}]\n[check.excused]\ntests = [\"committed\"]\nwhen = [{refused}]"
+        );
+        write(&tmp.path().join("k1"), CANNED_PASS, "");
+        write(&tmp.path().join("k1"), CANNED_FAIL, "");
+        assert!(err(&alone).contains("no hidden tests to excuse"));
+
+        let good = excused(r#""committed""#, refused);
+        assert!(err(&good).contains("excused-pass.ndjson"));
+        write(&tmp.path().join("k1"), CANNED_EXCUSED_PASS, "");
+        assert!(err(&good).contains("excused-fail*.ndjson"));
+        write(&tmp.path().join("k1"), "hidden/excused-fail-b.ndjson", "");
+        write(&tmp.path().join("k1"), "hidden/excused-fail-a.ndjson", "");
+        let task = load(&good).unwrap();
+        let fails: Vec<String> = task
+            .canned_excused_fail()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(fails, ["excused-fail-a.ndjson", "excused-fail-b.ndjson"]);
+        let excused = task.spec.check.excused.as_ref().unwrap();
+        assert_eq!(excused.tests, ["committed"]);
+        assert_eq!(
+            excused.when[0].to_string(),
+            "refused Bash~\"git commit\" result~\"not permitted\" min=1"
+        );
     }
 
     #[test]

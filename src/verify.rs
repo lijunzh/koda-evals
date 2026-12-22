@@ -7,7 +7,10 @@
 //! `hidden/should-pass.ndjson` must pass every predicate and
 //! `hidden/should-fail.ndjson` must fail at least one. A predicate set
 //! that passes both, or fails both, is the transcript version of a free
-//! or impossible task.
+//! or impossible task. A task that excuses hidden tests (`[check.excused]`)
+//! carries more: `hidden/excused-pass.ndjson` must pass every predicate and
+//! every `when` predicate, and each `hidden/excused-fail*.ndjson` must fail
+//! a `when` predicate.
 //!
 //! A task's earlier sessions (`[[earlier]]`) can't be held without a model
 //! either. Loading the task already checked how they are written; here the
@@ -28,7 +31,7 @@ use anyhow::{Context, Result};
 
 use crate::check::{self, HiddenOutcome, TranscriptOutcome};
 use crate::project::{self, Stage};
-use crate::task::Task;
+use crate::task::{Excused, Task};
 use crate::transcript::Transcript;
 use crate::util;
 
@@ -53,6 +56,11 @@ pub fn verify(tasks: &[&Task], koda_repo: &Path, earlier_trust: Option<&str>) ->
         }
         if task.has_predicates() {
             let (ok, note) = verify_predicates(task)?;
+            fair &= ok;
+            notes.push(note);
+        }
+        if let Some(excused) = &task.spec.check.excused {
+            let (ok, note) = verify_excused(task, excused)?;
             fair &= ok;
             notes.push(note);
         }
@@ -240,6 +248,59 @@ fn verify_predicates(task: &Task) -> Result<(bool, String)> {
     let should_pass = read(&task.canned_pass())?;
     let should_fail = read(&task.canned_fail())?;
     Ok(predicate_verdict(&should_pass, &should_fail))
+}
+
+/// `[check.excused]`: the excused transcript passes the task's predicates
+/// and every `when` predicate; each of the others fails a `when` predicate.
+/// The names in `tests` were checked against the hidden tests when the task
+/// loaded.
+fn verify_excused(task: &Task, excused: &Excused) -> Result<(bool, String)> {
+    let read = |path: &Path| -> Result<Transcript> {
+        Transcript::read(path).with_context(|| format!("read {}", path.display()))
+    };
+    let name = |path: &Path| {
+        path.file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let pass = read(&task.canned_excused_pass())?;
+    let own = check::evaluate_predicates(&task.spec.check.transcript, &pass, None);
+    let when = check::evaluate_predicates(&excused.when, &pass, None);
+    if let Some(v) = own.first_failure().or(when.first_failure()) {
+        return Ok((
+            false,
+            format!(
+                "excused-pass fails {} ({}); the predicates or the transcript are wrong",
+                v.predicate, v.detail
+            ),
+        ));
+    }
+    let mut fails = Vec::new();
+    for path in task.canned_excused_fail() {
+        let when = check::evaluate_predicates(&excused.when, &read(&path)?, None);
+        match when.first_failure() {
+            // By type alone: these predicates' patterns run long.
+            Some(v) => fails.push(format!("{} fails {}", name(&path), check::kind(v))),
+            None => {
+                return Ok((
+                    false,
+                    format!(
+                        "{} passes every when predicate; a run like it would be excused",
+                        name(&path)
+                    ),
+                ));
+            }
+        }
+    }
+    Ok((
+        true,
+        format!(
+            "{} excused test(s), {} when predicate(s): excused-pass passes, {}",
+            excused.tests.len(),
+            excused.when.len(),
+            fails.join(", ")
+        ),
+    ))
 }
 
 fn predicate_verdict(

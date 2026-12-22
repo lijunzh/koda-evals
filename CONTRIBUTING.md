@@ -77,7 +77,9 @@ explicit, since they affect comparisons with earlier results.
    ask for appear in no file the agent can read, the sessions are written
    read-only (`plan`, the default; a variant's `earlier_trust` lets them
    write for the arms that measure files), and the task has a control. For transcript predicates, include both
-   `hidden/should-pass.ndjson` and `hidden/should-fail.ndjson`.
+   `hidden/should-pass.ndjson` and `hidden/should-fail.ndjson`; for
+   `[check.excused]`, `hidden/excused-pass.ndjson` and an
+   `hidden/excused-fail*.ndjson` for each way of not being excused.
 3. Run `cargo run --locked -- verify <id>` (with `--koda-repo` for history
    tasks). Hidden checks must fail at the starting stage and pass on the
    solution; canned transcripts must produce their intended verdicts. Include

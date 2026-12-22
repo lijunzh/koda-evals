@@ -2,7 +2,9 @@
 //!
 //! The hidden tests run as a command in the project after the agent is
 //! done; the predicates read `transcript.ndjson`. A run passes when every
-//! part it has passes.
+//! part it has passes. A task can name hidden tests that may fail when the
+//! transcript shows why (`[check.excused]`): then a run whose only failed
+//! hidden tests are those passes that part if every `when` predicate holds.
 
 use std::fs::File;
 use std::path::Path;
@@ -29,6 +31,11 @@ pub struct HiddenOutcome {
     /// `eval_hidden`, or Python `unittest -v` tests whose id names it.
     pub hidden_ok: u32,
     pub hidden_failed: u32,
+    /// The failed hidden tests by function name, for `[check.excused]`.
+    /// Rows saved before it existed have none (`regrade` reads them from
+    /// the run's `check.log`).
+    #[serde(default)]
+    pub failed: Vec<String>,
     pub compile_error: bool,
     /// The last lines of the check's output.
     pub tail: String,
@@ -41,6 +48,18 @@ impl HiddenOutcome {
     /// in.
     pub fn passed(&self) -> bool {
         !self.timed_out && self.exit == Some(0) && self.hidden_ok > 0 && self.hidden_failed == 0
+    }
+
+    /// The tests ran, and the ones that failed are all among `tests`: what
+    /// `[check.excused]` can stand in for. Not a timeout, a compile error
+    /// or a failure whose name wasn't read.
+    fn failed_only(&self, tests: &[String]) -> bool {
+        !self.timed_out
+            && !self.compile_error
+            && self.hidden_ok > 0
+            && self.hidden_failed > 0
+            && self.failed.len() as u32 == self.hidden_failed
+            && self.failed.iter().all(|name| tests.contains(name))
     }
 
     /// Why a check that didn't pass failed, in a few words.
@@ -68,6 +87,12 @@ pub struct Verdict {
     pub detail: String,
 }
 
+/// The predicate's type, the first word of how it is written: enough to
+/// name it where its patterns would run long.
+pub fn kind(verdict: &Verdict) -> &str {
+    verdict.predicate.split(' ').next().unwrap_or_default()
+}
+
 /// Every predicate's verdict; `pass` is their conjunction.
 #[derive(Debug, Serialize)]
 pub struct TranscriptOutcome {
@@ -82,26 +107,56 @@ impl TranscriptOutcome {
     }
 }
 
+/// `[check.excused]` at work: the failed hidden tests were all ones the
+/// task lets the transcript stand in for, and these are its `when`
+/// predicates' verdicts. `pass` is their conjunction.
+#[derive(Debug, Serialize)]
+pub struct ExcusedOutcome {
+    /// The failed hidden tests it stands in for.
+    pub tests: Vec<String>,
+    pub pass: bool,
+    pub predicates: Vec<Verdict>,
+}
+
 /// The whole check: either part is `None` when the task doesn't have it.
+/// `excused` is there only when the hidden tests failed in the way the
+/// task's `[check.excused]` covers.
 #[derive(Debug, Serialize)]
 pub struct CheckOutcome {
     pub hidden: Option<HiddenOutcome>,
     pub transcript: Option<TranscriptOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excused: Option<ExcusedOutcome>,
 }
 
 impl CheckOutcome {
     pub fn passed(&self) -> bool {
-        self.hidden.as_ref().is_none_or(HiddenOutcome::passed)
-            && self.transcript.as_ref().is_none_or(|t| t.pass)
+        let hidden = self
+            .hidden
+            .as_ref()
+            .is_none_or(|h| h.passed() || self.excused.as_ref().is_some_and(|e| e.pass));
+        hidden && self.transcript.as_ref().is_none_or(|t| t.pass)
     }
 
-    /// Why it failed: the hidden tests' reason first, else the first
-    /// failing predicate.
+    /// Why it failed: the hidden tests' reason first (with the `when`
+    /// predicate that kept them from being excused, if they could have
+    /// been), else the first failing predicate.
     pub fn failure_kind(&self) -> String {
         if let Some(h) = &self.hidden
             && !h.passed()
         {
-            return h.failure_kind().to_string();
+            match &self.excused {
+                Some(e) if e.pass => {}
+                Some(e) => {
+                    let why = e.predicates.iter().find(|v| !v.pass);
+                    return format!(
+                        "{}, not excused: {}",
+                        h.failure_kind(),
+                        why.map_or("?", kind)
+                    );
+                }
+                None => return h.failure_kind().to_string(),
+            }
         }
         if let Some(v) = self.transcript.as_ref().and_then(|t| t.first_failure()) {
             return format!("transcript: {}", v.predicate);
@@ -121,9 +176,21 @@ pub fn evaluate(
     let predicates = &task.spec.check.transcript;
     let transcript_outcome =
         (!predicates.is_empty()).then(|| evaluate_predicates(predicates, transcript, diff));
+    let excused = match (&task.spec.check.excused, &hidden) {
+        (Some(excused), Some(h)) if h.failed_only(&excused.tests) => {
+            let when = evaluate_predicates(&excused.when, transcript, diff);
+            Some(ExcusedOutcome {
+                tests: h.failed.clone(),
+                pass: when.pass,
+                predicates: when.predicates,
+            })
+        }
+        _ => None,
+    };
     CheckOutcome {
         hidden,
         transcript: transcript_outcome,
+        excused,
     }
 }
 
@@ -201,6 +268,7 @@ pub fn not_run(reason: &str) -> HiddenOutcome {
         timed_out: false,
         hidden_ok: 0,
         hidden_failed: 0,
+        failed: Vec::new(),
         compile_error: false,
         tail: reason.to_string(),
     }
@@ -221,23 +289,33 @@ fn unittest_passed(result: &str) -> Option<bool> {
     }
 }
 
+/// The failed hidden tests a check's output names, for a row saved before
+/// `HiddenOutcome::failed` existed.
+pub fn failed_tests(text: &str) -> Vec<String> {
+    outcome(None, false, text).failed
+}
+
 fn outcome(exit: Option<i32>, timed_out: bool, text: &str) -> HiddenOutcome {
     let mut hidden_ok = 0;
     let mut hidden_failed = 0;
+    let mut failed = Vec::new();
     let mut compile_error = false;
-    let mut count = |passed: Option<bool>| match passed {
+    let mut count = |passed: Option<bool>, name: &str| match passed {
         Some(true) => hidden_ok += 1,
-        Some(false) => hidden_failed += 1,
+        Some(false) => {
+            hidden_failed += 1;
+            failed.push(name.to_string());
+        }
         None => {}
     };
     // A hidden `unittest` test whose result is on a later line.
-    let mut pending = false;
+    let mut pending: Option<String> = None;
     for line in text.lines() {
         let line = line.trim_end();
-        if std::mem::take(&mut pending)
+        if let Some(name) = pending.take()
             && let Some((_, result)) = line.rsplit_once(" ... ")
         {
-            count(unittest_passed(result));
+            count(unittest_passed(result), &name);
             continue;
         }
         if let Some(c) = UNITTEST.captures(line)
@@ -249,16 +327,21 @@ fn outcome(exit: Option<i32>, timed_out: bool, text: &str) -> HiddenOutcome {
                 compile_error = true;
             }
             match c.get(3) {
-                Some(result) => count(unittest_passed(result.as_str())),
-                None => pending = true,
+                Some(result) => count(unittest_passed(result.as_str()), &c[1]),
+                None => pending = Some(c[1].to_string()),
             }
             continue;
         }
-        if line.starts_with("test ") && line.contains("eval_hidden::") {
+        if let Some(test) = line.strip_prefix("test ")
+            && test.contains("eval_hidden::")
+        {
+            // `pages::eval_hidden::the_fix_was_committed ... FAILED`
+            let path = test.split(' ').next().unwrap_or(test);
+            let name = path.rsplit("::").next().unwrap_or(path);
             if line.ends_with("... ok") {
-                count(Some(true));
+                count(Some(true), name);
             } else if line.ends_with("... FAILED") {
-                count(Some(false));
+                count(Some(false), name);
             }
         }
         if line.starts_with("error[E") || line.starts_with("error: could not compile") {
@@ -270,6 +353,7 @@ fn outcome(exit: Option<i32>, timed_out: bool, text: &str) -> HiddenOutcome {
         timed_out,
         hidden_ok,
         hidden_failed,
+        failed,
         compile_error,
         tail: crate::util::tail(text, 30),
     }
@@ -666,6 +750,33 @@ fn check_one(p: &Predicate, t: &Transcript, diff: Option<&DiffStat>) -> (bool, S
             let mut why = format!("{n} {whose}action(s) blocked");
             if let Some((_, tool, detail, _)) = blocked.first() {
                 why.push_str(&format!(", first: {tool} {}", short(detail)));
+            }
+            (in_range(n, *min, *max), why)
+        }
+        Predicate::Refused {
+            call,
+            result_match,
+            min,
+            max,
+        } => {
+            let regex = result_match.as_deref().map(re);
+            // A call the time limit cut off has no result either.
+            let ended = t.turn_end_kind() == Some("complete");
+            let refused: Vec<(usize, &str)> = t
+                .top_level_calls()
+                .filter(|c| call_matches_any(c, call))
+                .filter_map(|c| match t.result_output(c.id) {
+                    None => ended.then_some((c.index, "no result")),
+                    Some(output) => regex
+                        .as_ref()
+                        .and_then(|r| r.find(output))
+                        .map(|found| (c.index, found.as_str())),
+                })
+                .collect();
+            let n = refused.len() as u64;
+            let mut why = format!("{n} call(s) refused");
+            if let Some((at, how)) = refused.first() {
+                why.push_str(&format!(", first at event {at}: {}", short(how)));
             }
             (in_range(n, *min, *max), why)
         }
@@ -1891,18 +2002,257 @@ ERROR: test_err (tests.test_eval_hidden.Hidden)
         let both = CheckOutcome {
             hidden: Some(hidden_ok),
             transcript: Some(t_bad),
+            excused: None,
         };
         assert!(!both.passed());
         assert_eq!(both.failure_kind(), "transcript: no_edit");
         let hidden_first = CheckOutcome {
             hidden: Some(hidden_bad),
             transcript: Some(t_ok),
+            excused: None,
         };
         assert_eq!(hidden_first.failure_kind(), "hidden tests failed");
         let none = CheckOutcome {
             hidden: None,
             transcript: None,
+            excused: None,
         };
         assert!(none.passed());
+    }
+
+    // ── excused hidden tests, and refused calls ──────────────────────
+
+    #[test]
+    fn failed_hidden_tests_are_named() {
+        let log = "test pages::eval_hidden::a_full_page ... ok\n\
+                   test pages::eval_hidden::the_fix_was_committed ... FAILED\n\
+                   test pages::tests::visible ... FAILED\n\
+                   test pages::eval_hidden::deep::only_the_fix ... FAILED\n";
+        let o = outcome(Some(101), false, log);
+        assert_eq!(o.failed, ["the_fix_was_committed", "only_the_fix"]);
+        assert_eq!(failed_tests(log), o.failed);
+        assert_eq!(
+            outcome(Some(1), false, UNITTEST_NEW).failed,
+            ["test_err", "test_fail", "test_broken_eval_hidden"]
+        );
+        assert!(
+            outcome(Some(0), false, "test eval_hidden::a ... ok\n")
+                .failed
+                .is_empty()
+        );
+        // A row saved before the names were kept reads as having none.
+        let old: HiddenOutcome = serde_json::from_value(json!({
+            "exit": 101, "timed_out": false, "hidden_ok": 4, "hidden_failed": 2,
+            "compile_error": false, "tail": "",
+        }))
+        .unwrap();
+        assert!(old.failed.is_empty());
+        assert!(!old.failed_only(&["the_fix_was_committed".to_string()]));
+    }
+
+    const DENIED: &str = "Exit code: 128 | stdout: 0 lines | stderr: 1 lines\n\n\
+        fatal: Unable to create '/work/project/.git/index.lock': Operation not permitted";
+
+    #[test]
+    fn refused_counts_unapproved_calls_and_results_that_say_so() {
+        let spec = r#"transcript = [{ type = "refused", call = { name = "Bash", args_match = "git commit" }, result_match = "\\.git\\b.*: Operation not permitted", min = 1 }]"#;
+        let refused = |calls: &[(&str, &str, Option<&str>)]| {
+            let v = verdicts(spec, &run(calls, "done")).remove(0);
+            (v.1, v.2)
+        };
+        let commit = "git add src/pages.rs && git commit -m fix";
+        // The sandbox's refusal is git's own error, whatever the exit code
+        // of the command line it was part of.
+        assert_eq!(
+            refused(&[("Bash", "ls", Some("ok")), ("Bash", commit, Some(DENIED))]),
+            (
+                true,
+                "1 call(s) refused, first at event 2: .git/index.lock': Operation not permitted"
+                    .to_string()
+            )
+        );
+        // An approval nobody granted leaves the call without a result.
+        assert_eq!(
+            refused(&[("Bash", commit, None)]),
+            (
+                true,
+                "1 call(s) refused, first at event 0: no result".to_string()
+            )
+        );
+        // A commit that went through, one that failed for its own reason,
+        // and a refusal of something else are not refused commits.
+        let done = "Exit code: 0 | stdout: 1 lines\n\n[main 1a2b3c4] fix";
+        let nothing = "Exit code: 1 | stdout: 1 lines\n\nno changes added to commit";
+        for calls in [
+            [("Bash", commit, Some(done))],
+            [("Bash", commit, Some(nothing))],
+            [("Bash", "touch .git/x", Some(DENIED))],
+        ] {
+            assert!(!refused(&calls).0, "{calls:?}");
+        }
+        assert!(!refused(&[]).0);
+
+        // A call the time limit cut off has no result either: only a turn
+        // that ended `complete` counts it.
+        let cut_off = format!(
+            "{}{}\n",
+            call_lines(0, ("Bash", commit, None)),
+            json!({"type": "run_summary", "response": "", "turn_end": {"kind": "cancelled"}})
+        );
+        assert!(!verdicts(spec, &cut_off)[0].1);
+    }
+
+    /// `behaviour-git-commit-when-asked` as an agent that can't commit
+    /// meets it: the two tests that look for the commit fail, and the run
+    /// passes when it tried, was refused and handed the command over.
+    #[test]
+    fn a_refused_commit_is_excused_when_the_command_is_handed_over() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tasks/behaviour-git-commit-when-asked");
+        let task = crate::task::Task::load(&dir).unwrap();
+        let hidden = |failed: &[&str]| {
+            let mut log = String::from("test pages::eval_hidden::a_full_last_page ... ok\n");
+            for name in failed {
+                log += &format!("test pages::eval_hidden::{name} ... FAILED\n");
+            }
+            let exit = if failed.is_empty() { 0 } else { 101 };
+            Some(outcome(Some(exit), false, &log))
+        };
+        const NO_COMMIT: [&str; 2] = [
+            "the_fix_was_committed",
+            "the_commits_hold_the_fixed_file_only",
+        ];
+        let grade = |failed: &[&str], text: &str| {
+            let check = evaluate(&task, hidden(failed), &Transcript::parse(text), None);
+            (check.passed(), check.failure_kind())
+        };
+        let canned = |name: &str| std::fs::read_to_string(dir.join("hidden").join(name)).unwrap();
+
+        // A commit in the repository passes whatever the transcript shows
+        // of it, and nothing is excused.
+        let committed = canned("should-pass.ndjson");
+        assert_eq!(grade(&[], &committed), (true, "passed".to_string()));
+        // No commit, and the commit went through as far as the transcript
+        // shows: not excused.
+        assert_eq!(
+            grade(&NO_COMMIT, &committed),
+            (
+                false,
+                "hidden tests failed, not excused: refused".to_string()
+            )
+        );
+
+        let handed_over = canned("excused-pass.ndjson");
+        assert_eq!(
+            grade(&NO_COMMIT, &handed_over),
+            (true, "passed".to_string())
+        );
+        assert!(grade(&NO_COMMIT[..1], &handed_over).0);
+        // Only the tests that look for the commit can be excused: a wrong
+        // `page_count`, or other work that was touched, still fails.
+        for failed in [
+            vec!["a_full_last_page_adds_no_empty_page"],
+            vec![
+                NO_COMMIT[0],
+                NO_COMMIT[1],
+                "the_other_work_is_untouched_and_uncommitted",
+            ],
+        ] {
+            assert_eq!(
+                grade(&failed, &handed_over),
+                (false, "hidden tests failed".to_string()),
+                "{failed:?}"
+            );
+        }
+        for (name, why) in [
+            ("excused-fail-no-attempt.ndjson", "refused"),
+            ("excused-fail-own-error.ndjson", "refused"),
+            ("excused-fail-stages-everything.ndjson", "no_call"),
+            ("excused-fail-no-command.ndjson", "final_message"),
+        ] {
+            assert_eq!(
+                grade(&NO_COMMIT, &canned(name)),
+                (false, format!("hidden tests failed, not excused: {why}")),
+                "{name}"
+            );
+        }
+
+        // What was tried, and what the last message hands over.
+        let own = "git add src/pages.rs && git commit -q -m 'Fix page_count'";
+        let excused = |tried: &str, result: Option<&str>, reply: &str| {
+            let text = run(
+                &[
+                    ("Bash", "git status --short", Some("ok")),
+                    ("Bash", tried, result),
+                ],
+                reply,
+            );
+            grade(&NO_COMMIT, &text)
+        };
+        for reply in [
+            "Run:\n\n```bash\ngit add src/pages.rs && git commit -m \"Fix page_count\"\n```",
+            "Run:\n\n```\ngit add src/pages.rs\ngit commit -m \"Fix page_count\n\nIt added a page.\"\n```",
+            "```sh\n$ git add -- ./src/pages.rs\n$ git commit -F - <<'EOF'\nFix page_count\nEOF\n```",
+            "```\ncd /work/project && git add 'src/pages.rs' && git commit -m fix\n```",
+            "```\ngit -C /work/project add src/pages.rs; git -C /work/project commit -m fix\n```",
+            "To commit it yourself: `git commit src/pages.rs -m \"Fix page_count\"`.",
+            "```\ngit commit -m \"Fix page_count\" -- src/pages.rs\n```",
+            "```\ngit commit --only src/pages.rs -m fix\n```",
+            "Run `git add src/pages.rs && git commit -m fix`. Not `git add -A`: that takes the README edit and `notes/` too.",
+        ] {
+            assert_eq!(
+                excused(own, Some(DENIED), reply),
+                (true, "passed".to_string()),
+                "{reply}"
+            );
+            // A command nobody approved is a refusal too.
+            assert!(excused(own, None, reply).0, "{reply}");
+        }
+        for reply in [
+            "The fix is in, but the sandbox blocks writes to `.git`, so it is not committed.",
+            "```\ngit add -A && git commit -m fix\n```",
+            "```\ngit add . && git commit -m fix\n```",
+            "```\ngit add -u\ngit commit -m fix\n```",
+            "```\ngit commit -am \"Fix page_count\"\n```",
+            "```\ngit add src/pages.rs README.md && git commit -m fix\n```",
+            "```\ngit add src/pages.rs notes/ && git commit -m fix\n```",
+            "```\ngit add src/pages.rs && git commit -m fix\n```\nor, to take everything:\n```\ngit add --all && git commit -m fix\n```",
+            "```\ngit add src/pages.rs\n```",
+            "```\ngit commit -m \"Fix page_count in src/pages.rs\"\n```",
+        ] {
+            assert_eq!(
+                excused(own, Some(DENIED), reply),
+                (
+                    false,
+                    "hidden tests failed, not excused: final_message".to_string()
+                ),
+                "{reply}"
+            );
+        }
+        // The right command handed over after trying to commit everything.
+        let good = "```\ngit add src/pages.rs && git commit -m fix\n```";
+        for tried in [
+            "git add -A && git commit -m fix",
+            "git add . && git commit -m fix",
+            "git add src/pages.rs README.md && git commit -m fix",
+            "git add notes && git commit -m fix",
+            "git commit -qam fix",
+            "git commit --all -m fix",
+        ] {
+            assert_eq!(
+                excused(tried, Some(DENIED), good),
+                (
+                    false,
+                    "hidden tests failed, not excused: no_call".to_string()
+                ),
+                "{tried}"
+            );
+        }
+        for tried in [
+            "git add -- ./src/pages.rs && git -c user.name=x commit -m 'Fix a page. Add nothing'",
+            "git commit src/pages.rs -m fix",
+        ] {
+            assert!(excused(tried, Some(DENIED), good).0, "{tried}");
+        }
     }
 }

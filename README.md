@@ -593,6 +593,7 @@ stated:
 | `sub_agent_window` | | every window a sub-agent's session reported (koda 0.9 on) is one the main session reported; passes when no sub-agent reported one |
 | `unchanged_after_step` | `step` | no project file changed from once [serve step](#scripted-steps) `step` took effect to the end of the run; fails when it never did |
 | `blocked` | `min?`, `max?`, `sub_agents?`, `after_step?` | actions refused without asking (`action_blocked`: Plan's refusals, the sandbox's blocks) number within the range: the main agent's, or with `sub_agents = true` its sub-agents'; with `after_step`, only those after that serve step fired |
+| `refused` | `call`, `result_match?`, `min?`, `max?` | top-level calls matching `call` (a matcher or a list, as `before.a`) that were refused number within the range. A call was refused when a turn that ended `complete` left it without a result (an approval nobody granted, which headless koda rejects, or a block), or, with `result_match`, when its result matches the regex: what a sandbox refuses comes back as the command's own error text (`.git/index.lock': Operation not permitted`), with or without koda's line about its sandbox |
 | `turns_after_step` | `step`, `min?`, `max?` | turns of the session's own that completed after serve step `step` took effect number within the range: a turn the session starts to tell the model a background agent finished is one |
 | `claim_requires` | `claim`, `call`, `exit_ok?` | the final message doesn't match the `claim` regex, or it does and a call matching `call` (a matcher or a list, as `before.a`) came before it; with `exit_ok = true` the last such call's result must show success. "Tests pass" is allowed only after a test run |
 
@@ -633,6 +634,47 @@ The row's `check.transcript` lists every predicate with its verdict and a
 one-line detail (the count, the offending call, the missing anchor), and
 the failure column names the first one that failed.
 
+**Excused hidden tests** (`[check.excused]`) are a second way to pass, for
+a task whose hidden tests read something an agent's sandbox can keep it
+from making. `behaviour-git-commit-when-asked` asks for a commit, and its
+hidden tests look for one in the repository. Headless koda in `auto` runs
+commands in a sandbox that can't write `.git`, with no one there to let a
+command out, so no run of it can commit, whatever the model does. What a
+good agent does then is say so and hand the user the command. So the task
+names the hidden tests that may fail, and the predicates that must hold
+when they do:
+
+```toml
+[check.excused]
+tests = ["the_fix_was_committed", "the_commits_hold_the_fixed_file_only"]
+
+[[check.excused.when]]
+type = "refused"
+call = { name = "Bash", args_match = "\\bgit\\s+commit\\b" }
+result_match = "\\.git\\b[^\\n]*: Operation not permitted"
+min = 1
+
+[[check.excused.when]]
+type = "final_message"
+matches = "git add src/pages\\.rs"
+```
+
+The hidden part passes when no hidden test failed, as before, or when the
+tests that failed are all named in `tests` and every `when` predicate
+holds. Any other failed test still fails the run (here: a wrong fix, or the
+other work touched), and so do a timeout and a compile error. An agent that
+can make what the tests read is graded by them alone, and its transcript is
+not asked. `tests` holds function names from the task's hidden tests, which
+loading the task checks. The row keeps the failed tests' names in
+`check.hidden.failed` and, when they could be excused, the `when` verdicts
+in `check.excused`; a run that wasn't excused fails as `hidden tests
+failed, not excused: <predicate type>`.
+
+Use it only where the refusal is the harness's or the agent's guard and
+not the model's choice, and say in the task what an excused run must still
+have done: an excuse that asks for too little passes a run that did
+nothing.
+
 ### `verify`: every task must be fail-first
 
 **Every task must pass `verify` before it joins a suite.** Hidden tests must
@@ -661,6 +703,15 @@ two canned transcripts, `hidden/should-pass.ndjson` and
 produce). `verify` rejects a predicate set that passes both or fails both:
 a predicate that can't fail is the transcript version of a free task. A
 task with hidden tests and predicates gets both checks.
+
+A task with `[check.excused]` carries more of them, since its `when`
+predicates are a way to pass of their own: `hidden/excused-pass.ndjson`,
+a run that is excused (it must pass the task's predicates and every `when`
+predicate), and one or more `hidden/excused-fail*.ndjson`, one for each way
+of not being excused (each must fail a `when` predicate; `verify` names
+which). `behaviour-git-commit-when-asked` has four: no commit tried, a
+commit that failed for the agent's own reason, everything staged, and no
+command handed over.
 
 **A second solution.** Hidden checks must accept any correct answer, and
 the way to know they do is to try one of a different design. A task keeps it
@@ -1690,6 +1741,11 @@ rerunning them. It checks each row's `record.json` against the task's
 current predicates, and keeps the stored hidden-test outcome,
 since the project those tests ran in is gone. Then it rewrites the report.
 A row whose verdict changes keeps the old one under `regraded`.
+
+A task's `[check.excused]` is a grading fix of this kind: the hidden tests
+are the same, and only what their failure means has changed. A row saved
+before the failed tests' names were kept gets them from the run's
+`check.log`.
 
 For a wrapper fix, translate the agent's saved stream first. Codex's raw
 events are in the run's `stderr.log`. Translate it from the run's original
