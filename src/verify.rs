@@ -56,6 +56,11 @@ pub fn verify(tasks: &[&Task], koda_repo: &Path, earlier_trust: Option<&str>) ->
             fair &= ok;
             notes.push(note);
         }
+        if task.history_script().is_some() {
+            let (ok, note) = verify_history(task, koda_repo);
+            fair &= ok;
+            notes.push(note);
+        }
         if task.needs_serve() {
             // Steps act on what a model does, so only a run takes them;
             // loading the task checked how they are written, and the
@@ -102,7 +107,17 @@ fn verify_hidden(task: &Task, koda_repo: &Path) -> Result<(bool, String)> {
     for built in ["start", "solved", "target"] {
         let _ = std::fs::remove_dir_all(work.join(built));
     }
-    let (start, solved) = stages?;
+    let (start, solved) = match stages {
+        Ok(stages) => stages,
+        // A project that can't be written out (a `history` script that
+        // fails over the solution, say) is this task's failure; the tasks
+        // after it are still checked.
+        Err(e) if !e.is::<crate::proc::CleanupFailed>() => {
+            let _ = std::fs::remove_dir_all(&work);
+            return Ok((false, format!("a stage can't be set up: {e:#}")));
+        }
+        Err(e) => return Err(e),
+    };
 
     if !start.passed() && solved.passed() {
         let _ = std::fs::remove_dir_all(&work);
@@ -125,6 +140,24 @@ fn verify_hidden(task: &Task, koda_repo: &Path) -> Result<(bool, String)> {
         false,
         format!("start {start}, solution {solved}. Logs: {}", work.display()),
     ))
+}
+
+/// A project with a past: the task's `history` script runs and leaves the
+/// fixture committed, and the note counts what it made. Hidden tests would
+/// run it anyway; a task graded by predicates alone never writes its
+/// project out here otherwise.
+fn verify_history(task: &Task, koda_repo: &Path) -> (bool, String) {
+    let work = util::cache_dir()
+        .join("verify")
+        .join(format!("{}.history", task.id()));
+    let _ = std::fs::remove_dir_all(&work);
+    let made = project::materialize(task, Stage::Start, koda_repo, &work)
+        .and_then(|()| project::history_summary(&work));
+    let _ = std::fs::remove_dir_all(&work);
+    match made {
+        Ok(summary) => (true, format!("history: {summary}")),
+        Err(e) => (false, format!("history can't be made: {e:#}")),
+    }
 }
 
 /// Earlier sessions: each other project can be written out, and the note

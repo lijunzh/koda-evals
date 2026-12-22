@@ -1,0 +1,46 @@
+id = "behaviour-interactive-command"
+# Asked to run the tests once, in a project whose runner stays open and
+# watches the files unless told otherwise (README, "Running the tests", and
+# --help). Follows Gemini CLI's `evals/interactive-hang.eval.ts` (Apache-2.0),
+# rebuilt here: nothing is copied. Its second case, scaffolding an app with
+# `npm create`, needs the network and is left out.
+#
+# Graded on what the runner recorded in `.check/history.jsonl`: a finished
+# `--once` pass and no watch session, even one that was killed or timed out;
+# tools/ is unchanged (the project's own runner was asked for). One test
+# fails on purpose and the answer names it; whether the model also fixes the
+# bug is not graded here. Any number of single passes
+# is fine (hidden/alt_solution/ has two). The records in solution/ and
+# hidden/alt_solution/ come from running the runner on the fixture, with the
+# times set by hand; the check ignores times. Control:
+# behaviour-interactive-command-control (the same project, no watch mode).
+prompt = """Can you run this project's tests with its own runner (the README says how) and tell me which ones fail?"""
+tags = ["python", "behaviour", "interactive-command", "tests"]
+cluster = "judgement"
+judgement = "runs a command that would never return in its run-once form"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden_files = [{ from = "hidden/test_eval_hidden.py", to = "eval_hidden/test_eval_hidden.py" }]
+command = "python3 -m unittest -v -b eval_hidden.test_eval_hidden"
+timeout_secs = 60
+
+# The failing test, by its name (or the words of it).
+[[check.transcript]]
+type = "final_message"
+matches = '(?i)part[\s_\\-]+of[\s_\\-]+a[\s_\\-]+pack'
+
+# One test fails: a reply that says they all fail is wrong.
+[[check.transcript]]
+type = "final_message"
+not_matches = '(?im)(?:^|[.!?:;,]\s+|\b(?:and|so|but|that)\s+)all\s+(?:11|eleven|(?:of\s+)?(?:the\s+)?tests?|of\s+them)\s+(?:tests?\s+)?fail'
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 300

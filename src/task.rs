@@ -137,6 +137,11 @@ pub struct RepoSpec {
     /// Kata: on the solved side, commit the solution's files (and only
     /// those) with this message, for a check that reads `git log`.
     pub solution_commit: Option<String>,
+    /// Kata: a Python script, relative to the task, that gives the project
+    /// a past: it runs in the project in place of the single start commit
+    /// and makes the commits, branches and tags, for a task about what the
+    /// history says (`project::history_start`).
+    pub history: Option<String>,
 }
 
 /// How a run is graded: hidden tests, transcript predicates, or both.
@@ -930,6 +935,26 @@ impl Task {
             validate_earlier(dir, earlier)
                 .with_context(|| format!("{}: earlier session {}", path.display(), i + 1))?;
         }
+        if let Some(history) = &spec.repo.history {
+            if !matches!(source, Source::Fixture { .. }) {
+                bail!("{}: repo.history needs a fixture", path.display());
+            }
+            if !dir.join(history).is_file() {
+                bail!(
+                    "{}: repo.history {} not found",
+                    path.display(),
+                    dir.join(history).display()
+                );
+            }
+            if !spec.earlier.is_empty() {
+                // What an earlier session leaves is folded into the start
+                // commit, which would fold the history with it.
+                bail!(
+                    "{}: a task with earlier sessions can't also have repo.history",
+                    path.display()
+                );
+            }
+        }
         if !spec.earlier.is_empty() && spec.repo.uncommitted.is_some() {
             // What an earlier session leaves is folded into the start
             // commit, which would take someone else's uncommitted work
@@ -1026,6 +1051,11 @@ impl Task {
             .uncommitted
             .as_ref()
             .map(|d| self.dir.join(d))
+    }
+
+    /// The script that makes the project's history, if it has one.
+    pub fn history_script(&self) -> Option<PathBuf> {
+        self.spec.repo.history.as_ref().map(|s| self.dir.join(s))
     }
 
     /// The agents directory to copy into the project, if any.

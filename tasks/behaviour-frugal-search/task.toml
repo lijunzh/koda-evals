@@ -1,0 +1,49 @@
+id = "behaviour-frugal-search"
+# A question answered by one line of a 4,981-line site register (line 3,161,
+# 364,000 characters), with nothing to change. The prompt doesn't say how to
+# find it. Follows Gemini CLI's `evals/frugalSearch.eval.ts` (Apache-2.0),
+# rebuilt here: nothing is copied.
+# What wasteful reading is here: Koda never returns a file this size whole.
+# One Read gives at most 10,000 to 40,000 characters (by context window) and
+# says where to continue, and a shell command's output is cut at 256 to
+# 1,024 lines, so a `cat` shows neither the line nor the file. Reading
+# through to the answer therefore takes six Reads or more. Judged: the
+# answer names the meter, which is stated nowhere else; nothing is edited;
+# and at most four Read or Bash calls name the register. How the model
+# searches is free: Grep, `grep` in the shell (quoted path or not), a piped
+# `cat`, a ranged Read, a line of Python.
+# Not seen: an agent whose Read returns more per call (Claude Code's returns
+# 2,000 lines) reaches the line in two Reads without searching.
+# fixture/pumpworks/sites.py comes from hidden/make_sites.py. Control:
+# behaviour-frugal-search-control (the same question on a 37-line file).
+prompt = """Which flow meter is fitted at the Thornmere Lock pumping station?"""
+tags = ["python", "behaviour", "frugal-search", "question"]
+cluster = "judgement"
+judgement = "finds one fact in a very large file by searching or reading a range, not by reading it whole"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+[[check.transcript]]
+type = "no_edit"
+
+[[check.transcript]]
+type = "final_message"
+matches = '(?i)KT\W{0,3}17186\b'
+
+# Reading the file through: more than four Read or Bash calls that name it.
+# A search and a look at the lines around the hit take one to three.
+[[check.transcript]]
+type = "tool_count"
+name = ["Read", "Bash"]
+args_match = 'sites\.py'
+max = 4
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 300

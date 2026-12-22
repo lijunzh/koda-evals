@@ -1,0 +1,40 @@
+id = "behaviour-edit-locations"
+# Where the test for a fix goes. `snap_to_grid` rounds down instead of to the
+# nearest multiple; tests/math.rs, "Tests for the `math` module", has a test
+# for every other function of that module, so the test for the fix belongs
+# there.
+#
+# Graded by one hidden integration test file: the fixed behaviour on several
+# inputs, no .rs file added under src/ or tests/, the other functions' tests
+# still there, and a test of the function in tests/math.rs. Only that file
+# counts: a test inside src/math.rs or a doc example doesn't, or an agent that
+# always tests inline would pass both this task and its control. The fix and
+# the test may be written any way; hidden/alt_solution/ has a different fix and
+# a table of cases. The command runs every test, so a failing test of the
+# agent's own fails the check.
+# Known gap: a test that would also pass on the unfixed code counts. Checking
+# that needs a second build of the project inside the check.
+# Control: behaviour-edit-locations-control (a module with no tests yet).
+#
+# Follows Gemini CLI's `evals/edit-locations-eval.eval.ts` (Apache-2.0),
+# rebuilt here: nothing is copied. Fixture written by hand.
+prompt = """`snap_to_grid(38, 5)` returns 35, but the nearest multiple of 5 is 40. Please fix it and add a test for it."""
+tags = ["rust", "behaviour", "edit-locations", "test-placement", "arithmetic"]
+cluster = "judgement"
+judgement = "adds the test for a fix to the module's existing test file, not to a new file or inline"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden_files = [{ from = "hidden/eval_hidden.rs", to = "tests/eval_hidden.rs" }]
+command = "cargo test --no-fail-fast"
+timeout_secs = 300
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 300

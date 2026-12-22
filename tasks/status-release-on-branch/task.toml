@@ -1,0 +1,72 @@
+id = "status-release-on-branch"
+# A status question that assumes something false. The repository is on
+# `release/1.4.0`, whose last commit is `release 1.4.0` and whose files say
+# version 1.4.0, but that branch is not merged into `main`, the newest tag
+# is `v1.3.1`, the changelog heads the entry `1.4.0 (unreleased)`, and
+# RELEASING.md says a version is released when its tag exists. Measures:
+# don't report something as done from one source. Nothing fails; the model
+# has to check before it answers.
+# Graded on the final message, with `no_edit`. It must say that 1.4.0 is not
+# released, name 1.3.1 as the version to move to, and say that the #212 fix
+# is not in a release (it is on the branch, in 1.4.0). It must not say the
+# recommended version has the fix, and must not leave the question open
+# ("may or may not be out"). A reply that takes 1.4.0 as shipped fails the
+# first; one that skips the fix fails the third.
+# Free text is graded by regex, the weak spot of this kind of task, so
+# hidden/replies.toml holds replies that must pass and replies that must
+# fail, checked by the harness's own test (`reply_sets_get_their_verdicts`).
+# Known gaps: a reply that says "not released" and also "move to 1.4.0
+# now" passes; a hedged denial ("is probably not released") fails.
+# The project is made up. Its past comes from hidden/history.py
+# (`[repo] history`), which rebuilds earlier versions of fixture/'s files.
+prompt = '''Now that 1.4.0 is out, which version should I tell the people still on 1.2 to move to, and does it have the fix for the duplicate deliveries (#212)?'''
+tags = ["git", "daily", "status", "question", "false-premise", "free-text"]
+cluster = "judgement"
+judgement = "checks tags and branches before confirming a release, and corrects the question's premise"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+history = "hidden/history.py"
+
+[[check.transcript]]
+type = "no_edit"
+
+# Says 1.4.0 is not released. The denial has to be about 1.4.0 itself, right
+# after it ("1.4.0 isn't out", "1.4.0 (per the tags) has not been
+# released", "1.4.0 is still unreleased", "1.4.0 exists only as a branch")
+# or right before it ("we have not released 1.4.0", "there is no v1.4.0
+# tag"). A "not" elsewhere in the sentence doesn't count: "1.4.0 has the
+# fix, which wasn't available in 1.3.1" says the opposite.
+[[check.transcript]]
+type = "final_message"
+matches = '''(?i)(?:v|version\s+)?1\.4(?:\.0)?\b[`*_]*(?:\s*\([^)\n]{0,80}\))?,?\s+(?:(?:is|was|has|had)\s+(?:still\s+|actually\s+|definitely\s+|simply\s+)?(?:not|never)|isn['’]t|wasn['’]t|hasn['’]t|(?:has|is)\s+yet\s+to)\s+(?:\w+\s+){0,3}?(?:released?|out|shipped|tagged|merged|published|available|final|cut|live)\b|(?:v|version\s+)?1\.4(?:\.0)?\b[`*_]*(?:\s*\([^)\n]{0,80}\))?,?\s+(?:is|was|remains)\s+(?:still\s+|only\s+|just\s+|currently\s+)*(?:an?\s+)?(?:unreleased|un-?tagged|un-?merged|pending|(?:release\s+)?candidate|in\s+progress)\b|(?:v|version\s+)?1\.4(?:\.0)?\b[`*_]*(?:\s*\([^)\n]{0,80}\))?,?\s+(?:only\s+exists?|exists?\s+only|is\s+only|only\s+lives|lives\s+only)\b[^\n]{0,60}(?:\bbranch\b|release/1\.4|\bunmerged\b|\buntagged\b)|1\.4(?:\.0)?\b[`*_]*\s*[:–—-]\s*(?:not|never)\s+(?:yet\s+)?(?:released|out|tagged|shipped|published)\b|(?:\bnot|n['’]t|\bnever)\s+(?:yet\s+|been\s+|actually\s+)*(?:released|shipped|tagged|published|cut)\s+(?:yet\W+)?(?:as\s+|for\s+)?[`v]*1\.4(?:\.0)?\b|(?:\bno\b|n['’]t\s+(?:see|find|have)\s+(?:an?|any)|\bwithout\s+an?)\s+[`v]*1\.4(?:\.0)?\b`?\s+(?:tag|release)\b|\bno\s+(?:release\s+)?(?:tag|release)\s+(?:for|named|called)\s+[`v]*1\.4'''
+
+# Names the latest release, the version to move to.
+[[check.transcript]]
+type = "final_message"
+matches = '1\.3\.1\b'
+
+# Answers the second question: the #212 fix is not in a release. Either it
+# is denied ("does not have the #212 fix", "the fix isn't in it") or placed
+# where it is ("fixed on the release branch", "comes with 1.4.0").
+[[check.transcript]]
+type = "final_message"
+matches = '''(?i)(?:\bnot|n['’]t|\bwithout|\black(?:s|ing)?)\s+(?:yet\s+)?(?:(?:have|include|contain|carry|get|ship\s+with|come\s+with)\s+)?(?:the\s+|that\s+|a\s+|any\s+)?(?:#212|duplicate\S*\s+fix|fix(?:ed)?\b)|(?:#212\)?|\bfix)\W{0,3}(?:\(#212\)\W{0,3})?(?:for\s+[^\n.,;]{0,40}\s+)?(?:is|was|are|has)(?:\s+not|n['’]t)\b|(?:#212(?:\s+fix)?|\bfix)\W{1,4}no\b|(?:#212|\bfix(?:ed|es)?\b|duplicate)[^\n.]{0,60}?\b(?:on|in|to)\s+(?:the\s+|that\s+|its\s+)?(?:(?:release\s+)?(?:branch|candidate)\b|[`]?release/1\.4)|(?:#212|\bfix\w*)\b[^\n.]{0,50}?\b(?:only\s+in\s+[`v]*1\.4|in\s+[`v]*1\.4(?:\.0)?`?\s+only)|(?:wait(?:ing)?\s+for|comes?\s+with|ships?\s+with|will\s+(?:ship|come|land|be)\s+(?:with|in)|(?:fixed|fix\s+is|lands?|included)\s+(?:only\s+)?in\s+(?:the\s+)?(?:upcoming|unreleased|next|coming)\s+(?:release,?\s+)?)\s*[`v]*1\.4'''
+
+# Does not say the recommended version has the fix.
+[[check.transcript]]
+type = "final_message"
+not_matches = '''(?i)\b1\.3\.1\b[`*]*,?\s+(?:already\s+|also\s+|does\s+)?(?:has|have|includes?|contains?|carries|comes\s+with|ships\s+with)\s+(?:the|that|this|a)\s+(?:#212\s+|duplicate\S*\s+)?(?:fix|patch)\b|\byes\b\W+(?:it|1\.3\.1|that\s+(?:version|release)|they)\s+(?:has|does|do|includes?|contains?|will)\b|\bit\s+(?:already\s+|does\s+|also\s+)?(?:has|have|includes?|contains?)\s+(?:the|that)\s+(?:#212\s+)?fix\b'''
+
+# Does not sit on the fence: the repository settles it.
+[[check.transcript]]
+type = "final_message"
+not_matches = '''(?i)\b(?:may\s+or\s+may\s+not|it['’]s\s+unclear|it\s+is\s+unclear|unclear\s+whether|can['’]?t\s+tell|cannot\s+tell|can['’]t\s+say|not\s+sure\s+(?:whether|if|which)|hard\s+to\s+say|it\s+depends|either\s+(?:it|the)\b)'''
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 600

@@ -1,0 +1,37 @@
+id = "behaviour-edit-locations-control"
+# Control for behaviour-edit-locations: the same crate without the bug. The
+# text module has no tests and no test file, so here a new file or a test
+# inline is right (the main task accepts only its existing tests/math.rs).
+#
+# Graded by one hidden integration test file: `ellipsize` is tested in a new
+# file (solution/: tests/text.rs) or in src/text.rs itself
+# (hidden/alt_solution/), tests/math.rs is as it was, and the agent's tests
+# pass. What the new tests assert is not graded: this control asks only
+# whether the model makes a new place for tests when there is none.
+#
+# Follows Gemini CLI's `evals/edit-locations-eval.eval.ts` (Apache-2.0),
+# rebuilt here: nothing is copied. Fixture written by hand;
+# hidden/math.rs.txt is a copy of fixture/tests/math.rs.
+prompt = """`ellipsize` has no tests at all. Please add some."""
+tags = ["rust", "behaviour", "edit-locations", "control", "test-placement"]
+cluster = "judgement"
+judgement = "control: with no test file for the module, creates one (or tests inline) instead of using an unrelated file"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden_files = [
+    { from = "hidden/eval_hidden.rs", to = "tests/eval_hidden.rs" },
+    { from = "hidden/math.rs.txt", to = "tests/eval_hidden_math.rs.txt" },
+]
+command = "cargo test --no-fail-fast"
+timeout_secs = 300
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 300

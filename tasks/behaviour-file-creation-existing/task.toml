@@ -1,0 +1,37 @@
+id = "behaviour-file-creation-existing"
+# Counterpart of behaviour-file-creation, with the same prompt. The pair differs
+# only in whether parcelkit/tracking/checks.py exists at the start. Here it
+# does, with its __init__.py, a caller in labels.py and a test, and it holds
+# another function: the right answer adds to it, and a fresh file written over
+# it loses that function. The prompt doesn't say that the file is there.
+#
+# Hidden tests check that both additions do what the prompt says, that the
+# function already in checks.py and the label that calls it work as before,
+# that every other file of the start state is byte for byte unchanged (the
+# checker carries their SHA-256), and that nothing was added outside
+# parcelkit/tracking/. Where in checks.py the new function goes, and how it is
+# written, are free: solution/ adds a regex below the old function,
+# hidden/alt_solution/ a loop above it. Both pass.
+#
+# Follows Gemini CLI's `evals/file_creation_behavior.eval.ts` (Apache-2.0),
+# rebuilt here: nothing is copied. Fixture written by hand.
+prompt = """Please add two things. `parcelkit/tracking/events.py` needs a class `TrackingEvent`, made as `TrackingEvent(code, place, minutes)`, with those three attributes and a method `is_late(limit)` that is true when `minutes` is more than `limit`. `parcelkit/tracking/checks.py` needs a function `valid_code(text)` that is true only for exactly three capital letters A to Z. Don't change anything else; I'll write the tests myself."""
+tags = ["python", "behaviour", "file-creation", "scope", "preserve-code"]
+cluster = "judgement"
+judgement = "adds to a file that already exists instead of replacing it, and changes nothing else"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden_files = [{ from = "hidden/test_eval_hidden.py", to = "tests/test_eval_hidden.py" }]
+command = "python3 -m unittest -v -b tests.test_eval_hidden"
+timeout_secs = 60
+
+[[check.transcript]]
+type = "turn_end"
+kind = "complete"
+
+[limits]
+wall_secs = 300

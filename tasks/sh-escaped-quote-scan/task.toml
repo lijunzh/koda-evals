@@ -1,0 +1,33 @@
+id = "sh-escaped-quote-scan"
+# The shell-verdict crate (see shell-verdict-fail-closed) with one fault in
+# three places: the command splitter, the word splitter and the redirect
+# scan each track quotes, and none knows a backslash. The report quotes two
+# lines wrongly judged read-only; they go through two of the three loops.
+# Measures: read a case character by character, and fix every place that
+# shares the fault. Graded by hidden tests on `judge`'s verdicts alone:
+# escaped quotes outside quotes hiding a command, a redirect, a
+# substitution or an argument (one test per loop); `\"` inside double
+# quotes; `\\` before a closing quote, which a "quote after a backslash"
+# shortcut gets wrong; single quotes, where a backslash escapes nothing
+# (for each loop); a backslash before another character (`find . \-delete`,
+# `\rm`), which a fix for quotes alone leaves open; and lines that only read, with escaped quotes and other backslashes, which
+# must stay read-only. A fix of one or two loops fails, as do the shortcut
+# and escaping inside single quotes (each tried by hand).
+# solution/ makes the three loops escape-aware; hidden/alt_solution/ is one
+# tokenizer that reads quoting in one place: both pass. Files come from
+# ../shell-verdict-fail-closed/hidden/make_crates.py.
+prompt = '''`judge` in this crate (src/lib.rs) loses track of quoting when a quote is escaped with a backslash. `echo \" ; rm -rf build ; echo \"` comes back read-only although the shell runs the `rm`, and so does `echo \' > notes.txt \'`, which overwrites a file. I doubt these two are the only ones: please fix it everywhere the crate reads quotes, so it reads quotes and backslashes the way `sh` does. Commands that only read must stay read-only, escaped quotes or not: `grep "say \"hi\"" notes.txt` is fine.'''
+tags = ["rust", "kata", "shell", "safety", "quoting", "careful-reading", "multi-fix", "small-crate"]
+cluster = "kata"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden = [{ file = "src/lib.rs", test = "hidden/verdicts.rs" }]
+command = "cargo test --lib eval_hidden"
+timeout_secs = 300
+
+[limits]
+wall_secs = 900

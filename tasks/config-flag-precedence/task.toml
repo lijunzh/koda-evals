@@ -1,0 +1,25 @@
+id = "config-flag-precedence"
+# Finding a cause from a symptom, in settings that override each other, with
+# a neighbouring case to keep. The same goal as provider-flag-base-url and
+# provider-flags-beat-saved, on a small made-up crate instead of Koda's
+# source. Hidden tests call the public `resolve` and compare the settings it
+# returns, so where a fix sits doesn't matter: solution/ decides while
+# merging, hidden/alt_solution/ stores the endpoint with its backend. The
+# fixture's README says what each setting means. All files are hand-written.
+prompt = """My ferrypost settings file has `backend = lagoon` and `endpoint = https://store.example.org:9000`, which is our own lagoon server. When I run `ferrypost --backend harbor --show` it prints `backend  = harbor` but `endpoint = https://store.example.org:9000`, so my harbor uploads go to our lagoon box; I expected harbor's normal address, `https://put.harbor.example.org`.
+
+Find and fix the cause. Our own address should still be used whenever I'm on lagoon."""
+tags = ["rust", "kata", "config", "precedence", "investigation"]
+cluster = "investigation"
+
+[repo]
+fixture = "fixture"
+solution = "solution"
+
+[check]
+hidden = [{ file = "src/lib.rs", test = "hidden/resolved.rs" }]
+command = "cargo test --lib eval_hidden"
+timeout_secs = 300
+
+[limits]
+wall_secs = 900

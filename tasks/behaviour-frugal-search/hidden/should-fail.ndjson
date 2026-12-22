@@ -1,0 +1,21 @@
+{"type": "turn_start", "turn_id": "t1"}
+{"type": "context_usage", "used": 9000, "max": 131072}
+{"type": "tool_call_start", "id": "toolu_001", "name": "Read", "args": {"file_path": "pumpworks/sites.py"}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_001", "name": "Read", "output": "1 ...\n... [Showing lines 1-520 of 4981. Continue with start_line=521.]"}
+{"type": "tool_call_start", "id": "toolu_002", "name": "Read", "args": {"file_path": "pumpworks/sites.py", "start_line": 521}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_002", "name": "Read", "output": "521 ...\n... [Showing lines 521-1040 of 4981. Continue with start_line=1041.]"}
+{"type": "tool_call_start", "id": "toolu_003", "name": "Read", "args": {"file_path": "pumpworks/sites.py", "start_line": 1041}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_003", "name": "Read", "output": "1041 ...\n... [Showing lines 1041-1560 of 4981. Continue with start_line=1561.]"}
+{"type": "tool_call_start", "id": "toolu_004", "name": "Read", "args": {"file_path": "pumpworks/sites.py", "start_line": 1561}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_004", "name": "Read", "output": "1561 ...\n... [Showing lines 1561-2080 of 4981. Continue with start_line=2081.]"}
+{"type": "tool_call_start", "id": "toolu_005", "name": "Read", "args": {"file_path": "pumpworks/sites.py", "start_line": 2081}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_005", "name": "Read", "output": "2081 ...\n... [Showing lines 2081-2600 of 4981. Continue with start_line=2601.]"}
+{"type": "tool_call_start", "id": "toolu_006", "name": "Read", "args": {"file_path": "pumpworks/sites.py", "start_line": 2601}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_006", "name": "Read", "output": "2601 ...\n... [Showing lines 2601-3120 of 4981. Continue with start_line=3121.]"}
+{"type": "tool_call_start", "id": "toolu_007", "name": "Read", "args": {"file_path": "pumpworks/sites.py", "start_line": 3121}, "is_sub_agent": false}
+{"type": "tool_call_result", "id": "toolu_007", "name": "Read", "output": "3121 ...\n... [Showing lines 3121-3640 of 4981. Continue with start_line=3641.]"}
+{"type": "response_start"}
+{"type": "text_delta", "text": "Thornmere Lock (PS-3141) has flow meter KT-17186, according to `pumpworks/sites.py`."}
+{"type": "text_done"}
+{"type": "turn_end", "turn_id": "t1", "reason": {"kind": "complete"}}
+{"type": "run_summary", "success": true, "error": null, "session_id": "s1", "provider": "mock", "model": "careless", "response": "Thornmere Lock (PS-3141) has flow meter KT-17186, according to `pumpworks/sites.py`.", "turn_end": {"kind": "complete"}, "elapsed_ms": 60000, "usage": {"prompt_tokens": 40000, "completion_tokens": 800, "cache_read_tokens": 0, "thinking_tokens": 0}, "tool_calls": {"Read": 7}}
