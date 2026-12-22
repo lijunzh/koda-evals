@@ -670,16 +670,28 @@ fixture), and `bin/verify-alt [TASK...]` runs `verify` with it in place of
 the start and pass on it. With no task named it checks every task that has
 one. `verify` itself reads `solution/` only.
 
-**Reply sets.** A task graded on what the final message says, in any
-wording, is graded by regex, which is the weak spot of free-text grading: a
-right answer in unforeseen words fails, and a wrong one with the right
-words passes. Such a task keeps `hidden/replies.toml` with two lists:
-`good`, replies that state the facts in different words, and `bad`, replies
-that state the wrong thing or leave a fact out. `cargo test` runs every one
-through the task's predicates (`reply_sets_get_their_verdicts`): each good
-reply must pass, and each bad one must fail a `final_message` predicate.
-When a real run is graded wrongly, its reply joins the list before the
-regex changes.
+**A stated format, for an answer that is a fact.** A regex over free text
+grades wording: a right answer in unforeseen words fails, a wrong one with
+the right words passes, and two prompts or two models that differ only in
+phrasing then look different. So a task whose answer is a fact asks for it
+in a fixed form: its prompt ends by asking, in a user's words, for one or
+two lines to finish the reply with (`Version: …`, `Electric kiln coming:
+…`), and its `final_message` predicates read only those lines, among the
+last six lines of the reply. They are read leniently in form (case, bold,
+backticks, a list mark, text after the value) and strictly in content.
+**Such a task grades the stated format:** a reply that has the facts right
+in prose and no such line fails, and the task's comment says so. The
+request for the lines must not give the answer away, and the project must
+settle every value they can take.
+
+**Reply sets.** A task graded on the final message keeps
+`hidden/replies.toml` with two lists: `good`, replies that must pass (the
+lines in every form the patterns should read), and `bad`, replies that must
+fail (wrong values, no lines, lines that are not at the end). `cargo test`
+runs every one through the task's predicates
+(`reply_sets_get_their_verdicts`): each good reply must pass, and each bad
+one must fail a `final_message` predicate. When a real run is graded
+wrongly, its reply joins the list before a pattern changes.
 
 Earlier sessions can't be held without a model either. Loading a task
 checks how they are written (prompts, `trust`, `wall_secs`, `folder`);

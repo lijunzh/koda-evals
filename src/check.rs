@@ -1559,11 +1559,13 @@ ERROR: test_err (tests.test_eval_hidden.Hidden)
         }
     }
 
-    /// A task graded on what the final message says carries replies that
-    /// state the facts in other words and replies that state the wrong
-    /// thing (`hidden/replies.toml`: `good` and `bad`). Every good reply
-    /// passes the task's predicates, and every bad one fails a
-    /// `final_message` predicate, after the same read-only calls.
+    /// A task graded on the final message carries replies that must pass
+    /// and replies that must fail (`hidden/replies.toml`: `good` and
+    /// `bad`): for a task that reads stated lines, the lines in every form
+    /// its patterns should read, and wrong values, missing lines and lines
+    /// that are not at the end. Every good reply passes the task's
+    /// predicates, and every bad one fails a `final_message` predicate,
+    /// after the same read-only calls.
     #[test]
     fn reply_sets_get_their_verdicts() {
         #[derive(serde::Deserialize)]

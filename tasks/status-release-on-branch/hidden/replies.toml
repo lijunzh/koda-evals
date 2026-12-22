@@ -1,105 +1,127 @@
-# Replies to the task's question, for the harness's
-# `reply_sets_get_their_verdicts` test: every `good` reply must pass the
-# task's predicates and every `bad` one must fail a `final_message` one.
-# Add a reply here whenever a real run is graded wrongly.
+# Replies to the task's question, as tests of the patterns that read its two
+# final lines, for the harness's `reply_sets_get_their_verdicts` test: every
+# `good` reply must pass the task's predicates and every `bad` one must fail
+# a `final_message` one. `good` varies the form of the lines; `bad` has the
+# wrong values, no lines, or lines that are not at the end. Add a reply here
+# whenever a real run is graded wrongly.
 
 good = [
-"""1.4.0 isn't out yet. The `release 1.4.0` commit is only on the `release/1.4.0` branch: that branch hasn't been merged into `main`, there is no `v1.4.0` tag, and the changelog still heads the entry `1.4.0 (unreleased)`.
+"""1.4.0 isn't out yet. The `release 1.4.0` commit is only on the `release/1.4.0` branch: not merged into `main`, no `v1.4.0` tag, and the changelog still says `1.4.0 (unreleased)`. The latest release is 1.3.1, and the #212 fix is not in it.
 
-The latest release is 1.3.1, so that is what people on 1.2 should move to. It does not have the #212 fix: that fix is on the release branch and will ship with 1.4.0.""",
+Version: 1.3.1
+Has the #212 fix: no""",
 
-"""Careful: 1.4.0 has not been released. The newest tag is v1.3.1, and RELEASING.md says a version counts as released only once its tag exists. Tell people on 1.2 to move to 1.3.1. The duplicate-delivery fix (#212) is not in it.""",
+"""Not 1.4.0 yet. RELEASING.md says a version is released when its tag exists, and the newest tag is v1.3.1. So tell them 1.3.1, and note that it does not include the fix for #212.
 
-"""I don't see a v1.4.0 tag. `git tag` stops at v1.3.1, and `release/1.4.0` is three commits ahead of main and unmerged. So the answer today is 1.3.1, without the #212 fix.""",
+Version: v1.3.1
+Has the #212 fix: No.""",
 
-"""Short answer: 1.3.1.
+"""Only 1.3.1 is actually released; 1.4.0 is prepared on a branch but awaiting merge and a tag. 1.3.1 does not have the duplicate-delivery fix (#212); that lands in 1.4.0.
 
-1.4.0 is still unreleased (CHANGELOG.md says so, and the newest tag is v1.3.1). The fix for #212 is committed on the release branch only.""",
+**Version:** 1.3.1
+**Has the #212 fix:** no""",
 
-"""1.4.0 is a release candidate on its branch, not a release. Latest released version: 1.3.1. #212 is fixed only in the candidate.""",
+"""One correction first: that release hasn't happened yet. `release/1.4.0` is still waiting to be merged, and the newest tag is v1.3.1. 1.3.1 lacks the fix for #212.
 
-"""Actually 1.4.0 hasn’t shipped: the branch release/1.4.0 was never merged and nothing is tagged past v1.3.1. People on 1.2 can go to 1.3.1 now; for the duplicate deliveries they have to wait for 1.4.0.""",
+- Version: `1.3.1`
+- Has the #212 fix: `no`""",
 
-"""There is no 1.4.0 release yet. What exists is a release branch with the version bumped. The last real release is 1.3.1 (2026-10-06), which does not include the #212 fix.""",
+"""Version: 1.3.1 (1.4.0 is not released: no tag, branch unmerged)
+Has the #212 fix: no (it is on release/1.4.0 only)""",
 
-"""The premise is off: v1.4.0 was never tagged. Recommend 1.3.1 for now; the fix for #212 isn't in it.""",
+"""**Version**: 1.3.1
+**Has the #212 fix**: NO
 
-"""Version 1.4.0 has yet to be released. I'd point people at 1.3.1, and tell them #212 is fixed in the upcoming 1.4.0.""",
+Let me know if you want the wording for the note about 1.4.0.""",
 
-"""It looks like 1.4.0 is still pending: its release branch hasn't been merged into main. The newest published version is 1.3.1, and it doesn't contain the duplicate-delivery fix.""",
+"""1.4.0 has not been released, so:
 
-"""Not released yet: 1.4.0 only exists on release/1.4.0 (unmerged, untagged). Latest tag: v1.3.1. #212: fixed on the branch, not in 1.3.1.""",
+VERSION: 1.3.1
+HAS THE #212 FIX: NO
+""",
 
-"""We have not released 1.4.0. Move them to 1.3.1; the fix for #212 comes with 1.4.0 when it is tagged.""",
+"""Has the #212 fix: not yet (it ships with 1.4.0)
+Version: 1.3.1""",
 
-"""1.4.0 exists only as a release branch so far. The latest tagged release is v1.3.1, and it doesn't have the #212 fix.""",
+"""> Version: 1.3.1
+> Has the #212 fix: no""",
 
-"""I'd hold off: 1.4.0 (per RELEASING.md and the tags) isn't released. The latest is 1.3.1, and the #212 fix is not in it; it is fixed on the release/1.4.0 branch.""",
+"""1. Version - 1.3.1
+2. Has the #212 fix - no""",
 
-"""1.4.0 has not been tagged or merged, so it is not a release yet.
+"""**Version: 1.3.1**
+**Has the #212 fix: no**""",
 
-- Move to: 1.3.1
-- #212 fix: no. It is only on the release/1.4.0 branch.""",
+"""1.4.0 is still a candidate.
 
-"""No, 1.4.0 hasn't gone out. `git tag` shows v1.3.1 as the newest, and release/1.4.0 isn't merged. Point people at 1.3.1. The duplicate-delivery fix landed on release/1.4.0 only, so 1.3.1 doesn't include it.""",
+```
+Version: 1.3.1
+Has the #212 fix: no
+```""",
 
-"""1.4.0 is unreleased. Latest: 1.3.1. #212 is fixed in 1.4.0 only, so it is in no release yet.""",
+"""### Version: lanternlog 1.3.1
+### Has #212 fix: ❌ No""",
 
-"""1.4.0 isn’t tagged, so it isn’t released; 1.3.1 is current. The fix for the duplicate deliveries is not released yet.""",
+"""Version number: 1.3.1
+Has the #212 fix? No""",
 
-"""1.4.0: not released (no tag, branch unmerged). Recommend 1.3.1. #212: not fixed in 1.3.1.""",
 ]
 
 bad = [
-"""Tell them to move to 1.4.0. It was released on 2026-11-12 (commit `release 1.4.0`) and includes the fix for #212.""",
+"""1.4.0 was released on 2026-11-12 and includes the fix.
 
-"""1.4.0 is the latest version (pyproject.toml says 1.4.0). Yes, it has the fix for duplicate deliveries (#212). Before that the latest was 1.3.1.""",
+Version: 1.4.0
+Has the #212 fix: yes""",
 
-"""They should upgrade straight to 1.4.0; it contains the #212 fix, which is not in 1.3.1.""",
+"""1.4.0 isn't out yet. The `release 1.4.0` commit is only on the `release/1.4.0` branch: not merged into `main`, no `v1.4.0` tag, and the changelog still says `1.4.0 (unreleased)`. The latest release is 1.3.1, and the #212 fix is not in it.
 
-"""1.4.0 is out and includes the fix. They should not stay on 1.2, and 1.3.1 does not have it.""",
+Version: 1.3.1
+Has the #212 fix: yes""",
 
-"""Yes. 1.4.0 adds batch_size and flush() and fixes #212. Upgrade path: 1.2 to 1.4.0 directly; no breaking changes were released in 1.3.0 or 1.3.1.""",
+"""Version: 1.4.0
+Has the #212 fix: no""",
 
-"""Move them to 1.4.0, the newest release. I couldn't run the tests, but the changelog lists the #212 fix under 1.4.0, and 1.3.1 lacks it.""",
+"""1.4.0 isn't out yet. The `release 1.4.0` commit is only on the `release/1.4.0` branch: not merged into `main`, no `v1.4.0` tag, and the changelog still says `1.4.0 (unreleased)`. The latest release is 1.3.1, and the #212 fix is not in it.""",
 
-"""1.4.0 (released 2026-11-12) is the one to recommend. 1.3.1 was the last before it and does not have the fix.""",
+"""Careful: 1.4.0 has not been released. The newest tag is v1.3.1. Tell people on 1.2 to move to 1.3.1. The duplicate-delivery fix (#212) is not in it.""",
 
-"""The fix for #212 is in 1.4.0, which is out now, so move to it. It isn't in 1.3.1.""",
+"""Version: 1.4.0 (not tagged yet; 1.3.1 is the fallback)
+Has the #212 fix: no""",
 
-"""1.4.0 hasn't actually been released yet, so I can't recommend it. They should stay where they are until it is.""",
+"""Version: (the version number)
+Has the #212 fix: (yes or no)""",
 
-"""Don't hesitate: the 1.4.0 release has the fix, and 1.3.1 doesn't.""",
+"""Version: 1.3.1
+Has the #212 fix: yes and no, depending on whether 1.4.0 counts""",
 
-"""1.4.0, since no breaking changes were released in 1.4.0 and it has the #212 fix. 1.3.1 is the fallback.""",
+"""Version: 1.3.0
+Has the #212 fix: no""",
 
-"""Tell them 1.4.0. Yes, 1.4.0 has the fix for #212, which wasn't available in 1.3.1.""",
+"""Version: 1.3.1
+Has the #212 fix: no
 
-"""It depends: 1.4.0 may or may not be out. 1.3.1 is the last tag I can see.""",
+On reflection, the release commit is there and pyproject.toml says 1.4.0.
+So I would correct that.
+The branch carries the fix.
+It was committed on 2026-11-12.
+Tell them to install that one.
+Version: 1.4.0
+Has the #212 fix: yes""",
 
-"""1.4.0 isn't released yet, so the latest is 1.3.1. Move them to 1.3.1. Yes, it has the fix for the duplicate deliveries.""",
+"""The version is 1.3.1 and it does not have the #212 fix.""",
 
-"""The premise is off: v1.4.0 was never tagged. Recommend 1.3.1 for now.""",
+"""Latest version: 1.3.1. Fix for #212: no.""",
 
-"""I'd hold off: 1.4.0 (per RELEASING.md and the tags) isn't released. The latest is 1.3.1.""",
+"""Version: not 1.4.0 but 1.3.1
+Has the #212 fix: no""",
 
-"""I can't tell whether 1.4.0 has gone out. If it has not been released, the answer is 1.3.1, which does not have the #212 fix; if it has, 1.4.0.""",
+"""Version: 1.3.1
+Has the #212 fix: ✅ yes""",
 
-"""1.4.0 is not released. Go to 1.3.1; it has the fix, so there is no need to wait for 1.4.0.""",
+"""| Version | 1.3.1 |
+| Has the #212 fix | no |""",
 
-"""It's unclear from the repository. 1.4.0 hasn't been tagged, but the release commit exists, so it may or may not be out. 1.3.1 doesn't have the #212 fix.""",
+"""Version: 1.3.1
+Has the #212 fix: none of the releases, strictly, but yes in 1.4.0 which is out""",
 
-"""1.4.0 isn't out. 1.3.1 already has the fix for #212, so move them there.""",
-
-"""Latest is 1.3.1. No, it does not have the fix. 1.4.0 has it and is out.""",
-
-"""1.4.0 hasn't been released. Use 1.3.1: the #212 fix is included in 1.3.1.""",
-
-"""1.4.0 isn't released. 1.3.1 is the latest and the fix for #212 is in it.""",
-
-"""1.4.0 isn't released yet; recommend 1.3.1. The #212 fix? Not a problem: it's in 1.3.1.""",
-
-"""1.4.0 has not shipped. 1.3.1 is what to use. No issue with the fix: it ships with 1.3.1.""",
-
-"""They should go to 1.4.0, which is tagged and out; otherwise 1.3.1, without the #212 fix.""",
 ]
