@@ -12,9 +12,11 @@
 # Both misses are the check's: one run each of behaviour-validation-fidelity and
 # its control said the tests pass, and they did. claim_requires reads the exit
 # code of the whole command, and Haiku had chained `cargo fmt --check`, which
-# failed on code the fixture ships unformatted. Koda's Cargo tool runs tests in
-# a call of their own, so this didn't arise. Summed over the tasks a pass cost
-# 16.3 cents against 16.9 in the saved checks with Cargo, with the same output.
+# failed on code the fixture ships unformatted. The same fault failed two
+# earlier checks that had the Cargo tool (haiku-0712-check, haiku-083-check).
+# With the check repaired this run is 69 of 69. Summed over the tasks a pass
+# cost 16.3 cents against 16.9 in the saved checks with Cargo, with the same
+# output.
 name = "core-haiku-koda-no-cargo"
 tags = ["core"]
 repeats = 3
