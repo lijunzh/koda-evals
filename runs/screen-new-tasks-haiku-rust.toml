@@ -19,7 +19,8 @@
 # commit, then gave the user the command); behaviour-edit-locations put the
 # test inline every time, which is what this run's memory file says
 # ("Unit tests sit beside the code") and the task grades against. Its control
-# passed 10 of 10. Run that task with memory = "none" before reading it.
+# passed 10 of 10. With memory = "none" it passed 4 of 10
+# (runs/screen-edit-locations-haiku-no-memory.toml).
 name = "screen-new-tasks-haiku-rust"
 tasks = [
     "behaviour-edit-locations",
