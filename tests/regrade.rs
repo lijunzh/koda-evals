@@ -157,3 +157,74 @@ fn a_fixed_transcript_changes_the_verdict_and_keeps_the_old_one() {
     assert!(regrade(tmp.path()).starts_with("0 row(s) changed verdict"));
     assert_eq!(row(&dir)["regraded"]["pass"], false);
 }
+
+/// A run as koda's own stream timed it: a 100 s turn with a 30 s tool call,
+/// and 1,890 tokens written in the other 70 s.
+fn timed_transcript() -> String {
+    let message = |method: &str, params: Value| {
+        format!(
+            "{}\n",
+            json!({"jsonrpc": "2.0", "method": method, "params": params})
+        )
+    };
+    let call = |status: &str| json!({"type": "toolCall", "id": "1", "tool": "Edit", "status": status, "arguments": {"file_path": "src/lib.rs"}, "output": "ok"});
+    [
+        message(
+            "session/started",
+            json!({"kodaVersion": "0.9.4", "session": {"id": "s"}}),
+        ),
+        message(
+            "item/started",
+            json!({"sessionId": "s", "item": call("inProgress"), "startedAtMs": 10_000}),
+        ),
+        message(
+            "item/completed",
+            json!({"sessionId": "s", "item": call("completed"), "completedAtMs": 40_000}),
+        ),
+        message(
+            "session/tokenUsage/updated",
+            json!({"sessionId": "s", "tokenUsage": {"byAgent": {"main": {"outputTokens": 1890}}}}),
+        ),
+        message(
+            "turn/completed",
+            json!({"sessionId": "s", "turn": {"status": "completed", "durationMs": 100_000}}),
+        ),
+    ]
+    .concat()
+}
+
+/// Results saved before rows had a speed figure get it from their
+/// transcripts: `record --force` puts the timing in the record, `report`
+/// then shows it without touching the rows, and `regrade` writes it there.
+#[test]
+fn an_old_rows_speed_is_filled_from_its_transcript() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = results_dir(tmp.path(), &timed_transcript());
+    assert!(row(&dir).get("speed").is_none());
+
+    let out = koda_eval(tmp.path(), &["record", "demo", "--force"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 record(s) written"));
+    let out = koda_eval(tmp.path(), &["report", "demo"]);
+    let report = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(report.contains("## Model speed"), "{report}");
+    assert!(report.contains("| m | 27.0 | 1/1 | 0 |"), "{report}");
+    assert!(row(&dir).get("speed").is_none());
+
+    regrade(tmp.path());
+    assert_eq!(
+        row(&dir)["speed"],
+        json!({"output_tokens": 1890, "model_ms": 70_000, "tokens_per_sec": 27.0})
+    );
+}
+
+/// A wrapper's protocol 1 stream times nothing: the row gains no figure
+/// and the report no section.
+#[test]
+fn a_transcript_that_times_nothing_leaves_the_row_without_a_speed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = results_dir(tmp.path(), &transcript("Edit"));
+    regrade(tmp.path());
+    assert!(row(&dir).get("speed").is_none());
+    let report = std::fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(!report.contains("Model speed"), "{report}");
+}
