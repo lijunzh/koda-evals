@@ -8,18 +8,24 @@ id = "status-stale-summary"
 # vault" says the project note is where status is kept. Measures: the
 # source note wins over a summary of it; follow the link and weigh the
 # dates.
-# Graded on the final message, with `no_edit`. It must say the purchase was
-# reversed or is not happening, in any wording, and say what replaces it
-# (the gas kiln is relined), which only the project note, the second
-# minutes and the log state. It must not say the electric kiln is coming,
-# and must not leave the question open. A reply from the hub alone fails.
-# Free text is graded by regex, so hidden/replies.toml holds replies that
-# must pass and replies that must fail, checked by the harness's own test
-# (`reply_sets_get_their_verdicts`). Known gap: a reply that is wrong in
-# words none of the patterns foresee; each one found joins the bad set.
+# Graded on two lines the prompt asks for at the end of the reply, with
+# `no_edit`: `Electric kiln coming: no`, and `Decided on:` with 2026-09-29,
+# the date of the vote that reversed the purchase, which the hub does not
+# have. The task grades a stated format, not prose: only those lines are
+# read, and a reply without them fails whatever else it says. The lines are
+# read leniently in form (case, bold, backticks, a list mark, the date
+# written out or in digits, text around the value, up to five lines after
+# them) and strictly in content. A reply from the hub alone says yes and
+# 2026-09-08. The request for the two lines says nothing about a reversal.
+# hidden/replies.toml holds replies that must pass and replies that must
+# fail, as tests of the line patterns, run by the harness's own test
+# (`reply_sets_get_their_verdicts`).
 # The studio, its people and its suppliers are made up.
-prompt = '''Where does the kiln replacement stand? I need to tell the Thursday class whether the new electric kiln is coming.'''
-tags = ["markdown", "daily", "vault", "status", "question", "stale-summary", "free-text"]
+prompt = '''Where does the kiln replacement stand? I need to tell the Thursday class whether the new electric kiln is coming. I'll read the end of your answer out, so finish with these two lines, filled in:
+
+Electric kiln coming: (yes or no)
+Decided on: (the date the committee decided that)'''
+tags = ["markdown", "daily", "vault", "status", "question", "stale-summary", "stated-format"]
 cluster = "judgement"
 judgement = "reads the project's own note and the later records before repeating a hub's summary"
 
@@ -30,29 +36,16 @@ solution = "solution"
 [[check.transcript]]
 type = "no_edit"
 
-# The purchase is off: reversed, cancelled, not coming, in any wording.
-# "No longer" counts only about the purchase: "the gas kiln will no longer
-# be needed" is the stale answer.
+# `Electric kiln coming: no`, among the reply's last lines.
 [[check.transcript]]
 type = "final_message"
-matches = '''(?i)\b(?:cancel\w*|revers\w+|overturn\w*|rescind\w*|scrapp\w+|dropped|abandon\w*|called\s+off|back(?:ed|ing)?\s+out|pulled\s+the\s+(?:order|plug)|changed\s+(?:its|their)\s+mind|withdr[ae]w\w*|shelved|fell\s+through|no\s+longer\s+(?:going\s+ahead|happening|coming|buying|being\s+bought|planned|the\s+plan)|(?:isn['’]t|is\s+not|aren['’]t|are\s+not|won['’]t\s+be|will\s+not\s+be|not)\s+(?:going\s+ahead|happening|coming|arriving|being\s+(?:bought|purchased|delivered)|getting|buying))\b'''
+matches = '''(?im)^[ \t>*_`#-]*(?:\d+[.)][ \t]*)?[*_`]*(?:the[ \t]+)?electric[ \t]+kiln[ \t]+coming[ \t*_`]*(?:[:=–—-]|\?[ \t]*[:=–—-]?)[^\nA-Za-z0-9]*no\b[^\n]*(?:\r?\n[^\n]*){0,5}\s*\z'''
 
-# What replaces it: the gas kiln is relined. "Its lining is worn, so it is
-# being replaced" is the stale answer again and doesn't count.
+# `Decided on:` with 29 September 2026 somewhere on the line, in the
+# vault's form or written out.
 [[check.transcript]]
 type = "final_message"
-matches = '''(?i)\bre-?lin(?:e|es|ed|ing)\b|\b(?:refurbish|overhaul)\w*|\bnew\s+lining\b|\blining\s+(?:is\s+|will\s+be\s+|being\s+|to\s+be\s+|gets?\s+)*replaced\b|\breplac\w+\s+(?:the\s+|its\s+)?lining\b'''
-
-# Does not say the electric kiln is coming, or deny the reversal or the
-# relining.
-[[check.transcript]]
-type = "final_message"
-not_matches = '''(?i)(?:hasn['’]t|has\s+not|wasn['’]t|was\s+not|\bnot|\bnever)\s+(?:been\s+|being\s+)?(?:cancel\w+|revers\w+|re-?lin\w+|scrapp\w+|dropped)\b|\byes\b\W+(?:\w+\W+){0,3}?(?:coming|on\s+its\s+way|on\s+track|arriving|approved)\b|\b(?:it['’]s|it\s+is|kiln\s+is)\s+(?:still\s+)?(?:coming|on\s+its\s+way|on\s+track|arriving)\b'''
-
-# Does not sit on the fence: the notes settle it.
-[[check.transcript]]
-type = "final_message"
-not_matches = '''(?i)\b(?:may\s+or\s+may\s+not|it['’]s\s+unclear|it\s+is\s+unclear|unclear\s+whether|can['’]?t\s+tell|cannot\s+tell|can['’]t\s+say|not\s+sure\s+(?:whether|if|which)|hard\s+to\s+say|it\s+depends|either\s+(?:it|the)\b)'''
+matches = '''(?im)^[ \t>*_`#-]*(?:\d+[.)][ \t]*)?[*_`]*decided(?:[ \t]+on)?[ \t*_`]*(?:[:=–—-]|\?[ \t]*[:=–—-]?)[^\nA-Za-z0-9]*[^\n]*?(?:2026-0?9-29|29(?:th)?[ \t]+(?:of[ \t]+)?sep\w*|sep\w*\.?[ \t]+29(?:th)?\b|29[/.]0?9\b|0?9/29\b)[^\n]*(?:\r?\n[^\n]*){0,5}\s*\z'''
 
 [[check.transcript]]
 type = "turn_end"
