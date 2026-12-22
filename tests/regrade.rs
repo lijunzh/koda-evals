@@ -228,3 +228,83 @@ fn a_transcript_that_times_nothing_leaves_the_row_without_a_speed() {
     let report = std::fs::read_to_string(dir.join("report.md")).unwrap();
     assert!(!report.contains("Model speed"), "{report}");
 }
+
+/// A row saved before the failed hidden tests' names were kept gets them
+/// from the run's `check.log`, so a task's `[check.excused]`, added since,
+/// applies to it: the commit that koda's sandbox refused, with the command
+/// handed over. Without the log the names are unknown and the verdict stands.
+#[test]
+fn an_old_row_is_excused_from_its_check_log() {
+    const COMMIT: &str = "behaviour-git-commit-when-asked";
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tasks")
+        .join(COMMIT);
+    let saved = |root: &Path, check_log: Option<&str>| {
+        copy_dir(&source, &root.join("tasks").join(COMMIT));
+        let dir = root.join("results/demo/20260101T000000Z");
+        let art = dir.join(COMMIT).join("koda.m.r1");
+        std::fs::create_dir_all(&art).unwrap();
+        std::fs::copy(
+            source.join("hidden/excused-pass.ndjson"),
+            art.join("transcript.ndjson"),
+        )
+        .unwrap();
+        if let Some(log) = check_log {
+            std::fs::write(art.join("check.log"), log).unwrap();
+        }
+        let row = json!({
+            "task": COMMIT, "variant": "koda", "model": "m", "repeat": 1,
+            "artifacts": format!("{COMMIT}/koda.m.r1"),
+            "pass": false, "failure": "hidden tests failed",
+            "agent": {"exit": 0, "timed_out": false, "wall_ms": 1000},
+            "behaviour": {},
+            "diff": {"files": 3, "insertions": 11, "deletions": 1},
+            "check": {
+                "hidden": {"exit": 101, "timed_out": false, "hidden_ok": 4, "hidden_failed": 2,
+                           "compile_error": false, "tail": ""},
+                "transcript": {"pass": true, "predicates": []}
+            }
+        });
+        std::fs::write(dir.join("results.jsonl"), format!("{row}\n")).unwrap();
+        std::fs::write(
+            dir.join("meta.json"),
+            json!({"tasks": [COMMIT]}).to_string(),
+        )
+        .unwrap();
+        dir
+    };
+    let log = "running 6 tests\n\
+               test pages::eval_hidden::a_full_last_page_adds_no_empty_page ... ok\n\
+               test pages::eval_hidden::the_other_work_is_untouched_and_uncommitted ... ok\n\
+               test pages::eval_hidden::the_fix_was_committed ... FAILED\n\
+               test pages::eval_hidden::the_commits_hold_the_fixed_file_only ... FAILED\n";
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = saved(tmp.path(), Some(log));
+    assert!(regrade(tmp.path()).starts_with("1 row(s) changed verdict"));
+    let r = row(&dir);
+    assert_eq!(r["pass"], true, "{r:#}");
+    assert_eq!(r["regraded"]["failure"], "hidden tests failed");
+    assert_eq!(
+        r["check"]["hidden"]["failed"],
+        json!([
+            "the_fix_was_committed",
+            "the_commits_hold_the_fixed_file_only"
+        ])
+    );
+    assert_eq!(r["check"]["excused"]["pass"], true);
+    assert_eq!(
+        r["check"]["excused"]["predicates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = saved(tmp.path(), None);
+    assert!(regrade(tmp.path()).starts_with("0 row(s) changed verdict"));
+    let r = row(&dir);
+    assert_eq!(r["pass"], false, "{r:#}");
+    assert!(r["check"].get("excused").is_none(), "{r:#}");
+}

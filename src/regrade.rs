@@ -7,7 +7,10 @@
 //! koda protocol regrades the same as a new one; a directory saved before
 //! records existed needs `koda-eval record` once. The hidden tests aren't
 //! rerun; their stored outcome stands, since the project they ran in is
-//! gone. A row whose verdict changes keeps the old one under `regraded`.
+//! gone. Which hidden tests failed is read from the run's `check.log` when
+//! the row was saved before it kept their names, so a task's
+//! `[check.excused]` can be applied to it. A row whose verdict changes keeps
+//! the old one under `regraded`.
 //! A row also gets its `speed` from the record, so results saved before
 //! that figure existed gain it after `koda-eval record --force`.
 
@@ -83,7 +86,16 @@ fn regrade_row(dir: &Path, tasks: &[Task], row: &mut Value) -> Result<bool> {
         }
         return Ok(false);
     };
-    let hidden: Option<HiddenOutcome> = serde_json::from_value(row["check"]["hidden"].clone())?;
+    let mut hidden: Option<HiddenOutcome> = serde_json::from_value(row["check"]["hidden"].clone())?;
+    // A row from before the failed tests' names were kept: the check's
+    // saved output still has them.
+    if let Some(h) = &mut hidden
+        && h.failed.is_empty()
+        && h.hidden_failed > 0
+        && let Ok(log) = std::fs::read(art.join("check.log"))
+    {
+        h.failed = check::failed_tests(&String::from_utf8_lossy(&log));
+    }
     let diff: Option<DiffStat> = serde_json::from_value(row["diff"].clone()).ok();
     let check = check::evaluate(task, hidden, &transcript, diff.as_ref());
     let exit = row["agent"]["exit"].as_i64().map(|e| e as i32);
