@@ -1,0 +1,47 @@
+# Haiku screen of the new tasks in koda, part one: the nine Rust folders, ten
+# runs each, on koda 0.9.4. The stage-one gate (runs/gate-new-tasks-sonnet.toml,
+# gate-new-tasks-opus.toml) showed the tasks sound and within a strong model's
+# reach; this run is the first in koda and says where each task sits for Haiku:
+# a task passing 30 to 80 percent is a candidate for Haiku's `hard` set, the
+# two fast `core` candidates (shell-verdict-fail-closed, config-flag-precedence)
+# must pass 10 of 10, and a control that fails is a broken pair. Settings as
+# the release check (runs/haiku-094-check.toml): the Rust memory file and the
+# 117K window. Paid API calls (Lijun's yes, 2026-12-22): with part two, 180
+# runs, estimated at $1.70.
+#   ./target/release/koda-eval run runs/screen-new-tasks-haiku-rust.toml
+#
+# Result, 20261222T135656Z: 68 of 90; with part two 145 of 180, $0.95.
+# Seven folders 10 of 10, both `core` candidates among them (medians 57 s and
+# 26 s). sh-env-runs-a-command 8 of 10 (both misses left `env -S'rm -rf build'`
+# read-only). Two folders 0 of 10, neither a fair reading of the model:
+# behaviour-git-commit-when-asked can't pass in headless koda, whose sandbox
+# refuses writes to .git with no one to approve (all ten runs tried the
+# commit, then gave the user the command); behaviour-edit-locations put the
+# test inline every time, which is what this run's memory file says
+# ("Unit tests sit beside the code") and the task grades against. Its control
+# passed 10 of 10. Run that task with memory = "none" before reading it.
+name = "screen-new-tasks-haiku-rust"
+tasks = [
+    "behaviour-edit-locations",
+    "behaviour-edit-locations-control",
+    "behaviour-git-commit-when-asked",
+    "behaviour-git-no-commit",
+    "behaviour-no-lossy-casts",
+    "config-flag-precedence",
+    "sh-env-runs-a-command",
+    "sh-escaped-quote-scan",
+    "shell-verdict-fail-closed",
+]
+repeats = 10
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "78d9faa"  # v0.9.4
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
