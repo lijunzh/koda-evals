@@ -4,7 +4,7 @@
 # a koda bug to fix, not a hard task. bash-classifier-escapes has its Claude
 # Code runs already (runs/claude-haiku-classifier*.toml).
 # vault-fix-renamed-links gets ten more in
-# runs/claude-haiku-hard-candidates-vault.toml, for the twenty the plan asks.
+# runs/claude-haiku-hard-candidates-vault.toml.
 # No memory file: the wrapper loads none. No API key reaches the wrapper.
 #   ./target/release/koda-eval run runs/claude-haiku-hard-candidates.toml
 #
@@ -26,7 +26,7 @@ wall_secs = 1800   # as runs/claude-validate.toml: contention at three jobs must
 
 [[variants]]
 name = "claude-code"
-bin = "~/repo/koda-evals/.claude/worktrees/gate-new-tasks/bin/claude-as-koda"
+bin = "~/repo/koda-evals/bin/claude-as-koda"
 
 [[models]]
 name = "haiku"

@@ -22,7 +22,7 @@ wall_secs = 1800   # as runs/claude-validate.toml: contention at three jobs must
 
 [[variants]]
 name = "claude-code"
-bin = "~/repo/koda-evals/.claude/worktrees/gate-new-tasks/bin/claude-as-koda"
+bin = "~/repo/koda-evals/bin/claude-as-koda"
 
 [[models]]
 name = "opus"

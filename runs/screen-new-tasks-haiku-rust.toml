@@ -20,7 +20,9 @@
 # test inline every time, which is what this run's memory file says
 # ("Unit tests sit beside the code") and the task grades against. Its control
 # passed 10 of 10. With memory = "none" it passed 4 of 10
-# (runs/screen-edit-locations-haiku-no-memory.toml).
+# (runs/screen-edit-locations-haiku-no-memory.toml). Since #147 a refused
+# commit that is handed over passes, and regraded the commit task is 10 of 10:
+# 155 of 180 in all.
 name = "screen-new-tasks-haiku-rust"
 tasks = [
     "behaviour-edit-locations",

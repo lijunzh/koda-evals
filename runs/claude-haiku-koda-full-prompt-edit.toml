@@ -14,11 +14,11 @@ wall_secs = 1800
 
 [[variants]]
 name = "claude-code"
-bin = "~/repo/koda-evals/.claude/worktrees/gate-new-tasks/bin/claude-as-koda"
+bin = "~/repo/koda-evals/bin/claude-as-koda"
 
 [[models]]
 name = "haiku"
 provider = "claude-subscription"    # ignored by the wrapper
 model = "haiku"
 engine = "claude-code-subscription"
-env = { CLAUDE_AS_KODA_SEARCH = "shell", CLAUDE_AS_KODA_SYSTEM_PROMPT_FILE = "~/repo/koda-evals/.claude/worktrees/gate-new-tasks/arms/koda-094-full-prompt.md" }
+env = { CLAUDE_AS_KODA_SEARCH = "shell", CLAUDE_AS_KODA_SYSTEM_PROMPT_FILE = "~/repo/koda-evals/arms/koda-094-full-prompt.md" }
