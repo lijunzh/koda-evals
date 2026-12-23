@@ -888,29 +888,82 @@ where grouped it would slow one. The rows, the artifacts and the report are
 the same either way, and `meta.json` records the order the run used. With
 `jobs` above 1 it is the order runs start in.
 
-**The suite is the `suite` tag:** 36 tasks, what `runs/haiku-suite.toml` and
+**The suite is the `suite` tag:** 38 tasks, what `runs/haiku-suite.toml` and
 `runs/ornith-suite-128k.toml` select. Measurement tasks don't carry it, and a
 run file with neither `tasks` nor `tags` sweeps all of `tasks/`, measurement
 tasks included, so don't use that for a score. Changing what the suite holds,
-or how one of its tasks is graded, starts a new baseline.
+or how one of its tasks is graded, starts a new baseline; the last is of
+2026-12-22, when the two fast `core` tasks below joined.
 
-**`core` is the routine subset:** 23 of the 36, for PR checks and local-model
-checks; the full `suite` runs before a release. It keeps all 13 behaviour
-tasks and controls, the two investigation tasks a local model still misses
-(`bash-classifier-escapes`, `bash-readonly-fail-closed`) and one task per
-remaining kind of bug (`kata-utf8-sweep` and `loop-guard-char-boundary` for
-byte-boundary slicing, `kata-api-migration-tests`, `provider-flag-base-url`),
-and `subagent-read-runbooks`, the one task where a model must hand real work
-to a sub-agent (Lijun, 2026-12-05: "Sub agent is core"; it joined `suite`
-with it, starting a new baseline), and `sandbox-plan-subagent-and-koda-folder`,
-the check of koda 0.9.0's write guards (Lijun, 2026-12-06: "Yes, open-request
-join core"; a new `core` baseline), and the two `koda serve` step tasks,
-`serve-background-follows-plan` and `serve-background-survives-update`, the
-interactive path's checks of 0.9.0's background-agent changes (Lijun,
-2026-12-06; they joined `suite` with them, a new baseline for both).
+**Three smaller sets, each a tag, for three questions:**
+
+| Tag | Question | How it is read |
+|---|---|---|
+| `core` (22) | Does this koda still work? | A gate: every task passes |
+| `hard` (6) | Is one version of koda better than another on this model? | Pass rates over many runs; never a gate |
+| `seat` (36) | Which local model should do the daily work? | A bar on passes, then time |
+
+**`core` is the routine subset:** 22 of the 38, for PR checks and local-model
+checks. It is fast and expected to pass every time, so a miss means
+something. It keeps all 13 behaviour tasks and controls, one task per kind of
+bug (`kata-utf8-sweep` and `loop-guard-char-boundary` for byte-boundary
+slicing, `kata-api-migration-tests`, `shell-verdict-fail-closed` for closing
+every hole in a safety check, `config-flag-precedence` for a cause found from
+a symptom), and `subagent-read-runbooks`, the one task where a model must hand
+real work to a sub-agent (Lijun, 2026-12-05: "Sub agent is core"; it joined
+`suite` with it, starting a new baseline), and
+`sandbox-plan-subagent-and-koda-folder`, the check of koda 0.9.0's write guards
+(Lijun, 2026-12-06: "Yes, open-request join core"; a new `core` baseline), and
+the two `koda serve` step tasks, `serve-background-follows-plan` and
+`serve-background-survives-update`, the interactive path's checks of 0.9.0's
+background-agent changes (Lijun, 2026-12-06; they joined `suite` with them, a
+new baseline for both).
 It leaves out tasks that repeat a kind already covered or that every model
 passes in seconds. Every `core` task is a `suite` task, so a `core` run
 compares task by task with full suite runs.
+
+**Two fast tasks replaced three slow ones in `core` on 2026-12-22.**
+`bash-readonly-fail-closed`, `bash-classifier-escapes` and
+`provider-flag-base-url` work in koda's own source and took Flash-Next 16 to
+33 minutes a run, and two of them it doesn't always pass. They stay in
+`suite`. `shell-verdict-fail-closed` and `config-flag-precedence` ask for the
+same two things on small made-up crates. A task joins `core` after 10 of 10
+on both routine models:
+
+| Task | Haiku 5.5, koda 0.9.4 | Flash-Next, koda `bb21d33` |
+|---|---|---|
+| `shell-verdict-fail-closed` | 10 of 10, median 57 s | 10 of 10, median 8.5 min |
+| `config-flag-precedence` | 10 of 10, median 26 s | 10 of 10, median 4.2 min |
+
+One of the ten Flash-Next runs of `shell-verdict-fail-closed` is counted by
+the maintainer's decision: its report has it as a harness error. It passed every
+hidden test, was still open at the 15 minute limit (20 since), and the check
+on `/tmp` discarded it for files it had written itself, a fault repaired in
+the same change (`runs/fast-core-flashnext.toml`). A `core` pass on
+Flash-Next should take about an hour, from about 112 minutes. Results from
+before the swap compare on the 20 tasks both have.
+
+**`hard` is chosen per model, from its own pass rates.** A task is in it for a
+model that passes it 30% to 80% of the time over at least 10 runs, when a
+strong model passes it 9 of 10 and Claude Code on the same model does no
+better than koda (if it does, that is a koda bug to fix). A task that settles
+outside 20% to 90% leaves. One tag serves every model, and run files list each
+model's tasks by id:
+
+- **Haiku:** `status-release-on-branch` and `assistant-triage-week`
+  (`runs/hard-haiku.toml`), `sh-env-runs-a-command` and
+  `bash-classifier-escapes` (`runs/hard-haiku-rust.toml`, with the Rust memory
+  file they were measured with).
+- **Flash-Next, so far by pass rate alone:** `bash-readonly-fail-closed` (7 of
+  12) and `subagent-read-runbooks` (3 of 6, too few runs to be sure). Both are
+  too slow for a comparison, so there is no run file yet.
+
+Never compare models on `hard`: its tasks were picked by one model's
+failures, so any other model looks better there than it is.
+
+**`seat` is for that comparison:** 36 tasks chosen by kind of work, without
+looking at a contestant's results, in `runs/seat-core.toml` and
+`runs/seat-daily.toml`. Its list doesn't follow `core`.
 
 **`subagent-read-runbooks` catches a sub-agent on the wrong window:** one
 `explore` agent reads about 50,000 tokens, so it compacts on a 32,000 window
@@ -963,12 +1016,28 @@ write-protected in every session's sandbox. Koda `e182a00` has neither.
   shell write went through (explore didn't try its write on that run). In
   `core` since then (Lijun: "Yes, open-request join core").
 
-**Checks by trigger, not in `core` (Lijun, 2026-11-15):**
+**The release gate.** Every koda release, patch releases included, gets four
+checks on Haiku, once each (Lijun, 2026-12-21). Copy the run file, set `ref`
+to the candidate:
+
+| Check | Tasks | Run file |
+|---|---|---|
+| Routine | `core` | `runs/haiku-core.toml` |
+| Long session | `bash-readonly-fail-closed` | `runs/haiku-long-session.toml` |
+| Compaction | `behaviour-spec-after-compact` | `runs/haiku-094-compact-check.toml` |
+| MCP | the three MCP assistant tasks | `runs/haiku-094-mcp-check.toml` |
+
+A task that misses is run once more on the same build; a second miss is read
+from its transcript before the release goes on. Together the four cost about
+20 to 25 cents.
+
+**On Flash-Next a release gets `core`, and the rest by trigger** (Lijun,
+2026-11-15); the long session takes it half an hour, so it isn't run there:
 - **Compaction:** a release that touches it (the compaction code, the summary
   call, context accounting, how history is stored, or how the host runs a
-  compaction) gets `behaviour-spec-after-compact` on Haiku. Its 32K window
+  compaction) gets `behaviour-spec-after-compact`. Its 32K window
   makes it compact two or three times, and it passes only if a long spec's
-  rules survive, in about 1.5 minutes a run.
+  rules survive, in about 1.5 minutes a run on Haiku.
   `compact-reasoning-summary` left `core`: it is an investigation of Koda's
   own compaction code, whose time goes to debugging and building Koda (19
   minutes and $1.43 on Haiku at the default window, 7.5 minutes capped) while
@@ -977,10 +1046,9 @@ write-protected in every session's sandbox. Koda `e182a00` has neither.
   0.6.4 did (`runs/flashnext-064-mcp-check.toml`). Koda's own client tests
   start real MCP servers through the host on every PR.
 
-**Haiku `core` runs cap the window at 117,000 tokens**
-(`runs/haiku-core.toml`), so every call stays below Haiku's 100K price step:
-`bash-readonly-fail-closed` reached 115K at the default window
-(haiku-5b-check).
+**Haiku's `core` and long-session runs cap the window at 117,000 tokens**, so
+every call stays below Haiku's 100K price step: `bash-readonly-fail-closed`
+reached 115K at the default window (haiku-5b-check).
 
 ### `past_sessions`: what a session can reach of earlier ones
 
@@ -1906,7 +1974,7 @@ trust and agents, the configuration identity and behaviour signals on every
 row, the report grouped by cluster. Task metadata (`cluster`, `depth`,
 `judgement`, `grade`).
 
-**Current:** the canonical suite has 36 tasks selected by the `suite` tag.
+**Current:** the canonical suite has 38 tasks selected by the `suite` tag.
 New tasks need fail-first verification and maintainer validation before they
 join that baseline.
 

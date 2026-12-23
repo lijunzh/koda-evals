@@ -8,7 +8,7 @@ id = "data-messy-csv-totals"
 # refunds as spend changes every category's figure. fixture/data/ comes from
 # hidden/make_data.py.
 prompt = """`data/transactions.csv` is our card export for August to November 2026 (see `data/README.md`). How much did we spend in October 2026 in each category, to the cent? Refunds count against their category."""
-tags = ["data", "daily", "csv", "careful-reading", "capability"]
+tags = ["data", "daily", "csv", "careful-reading", "capability", "seat"]
 cluster = "kata"
 
 [repo]

@@ -1,0 +1,20 @@
+# Haiku's `hard` list, part two of two: the Rust tasks, with the Rust memory
+# file. See runs/hard-haiku.toml for what the list is for.
+# Measured: sh-env-runs-a-command 8 of 10, bash-classifier-escapes 7 of 13.
+# Paid: each run needs Lijun's yes.
+#   ./target/release/koda-eval run runs/hard-haiku-rust.toml
+name = "hard-haiku-rust"
+tasks = ["sh-env-runs-a-command", "bash-classifier-escapes"]
+repeats = 20
+jobs = 3
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "main"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

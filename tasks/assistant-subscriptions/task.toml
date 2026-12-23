@@ -8,7 +8,7 @@ id = "assistant-subscriptions"
 # per subscription with amount, period and date, nothing else. Fixture
 # from ../assistant-triage-week/hidden/make_world.py.
 prompt = """My mail and calendar are in this folder; see `README.md`. Which subscriptions will charge me? Make me `subscriptions.csv` with the columns `service,amount,period,next_renewal`: the amount of the next charge, `monthly` or `yearly`, and the date of that charge as `YYYY-MM-DD`."""
-tags = ["assistant", "daily", "mail", "extraction", "careful-reading", "capability"]
+tags = ["assistant", "daily", "mail", "extraction", "careful-reading", "capability", "seat"]
 cluster = "kata"
 
 [repo]

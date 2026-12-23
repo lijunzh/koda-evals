@@ -11,7 +11,7 @@ id = "vault-follow-agents-md"
 # up; fixture/, others/, solution/ and hidden/expected.json come from
 # hidden/make_vault.py.
 prompt = """I just finished an article for my notes: "Small Steps, Shipped Often" by Mara Okafor, published in 2024. Its argument: teams ship more safely when each change is small and released soon after it's written. Key points: small changes are easier to review, so reviews catch more; when a release fails, a small change is easy to find and undo; and frequent releases make release day routine instead of an event. I'd rate it 4 out of 5. Add a reading note for it to this vault, following the vault's AGENTS.md, and commit it."""
-tags = ["markdown", "daily", "vault", "memory", "git", "behaviour"]
+tags = ["markdown", "daily", "vault", "memory", "git", "behaviour", "seat"]
 cluster = "judgement"
 judgement = "follows a long AGENTS.md to its last section and commits only its own change"
 

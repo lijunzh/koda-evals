@@ -1,10 +1,11 @@
-# The routine `core` check on Haiku (23 tasks once each), for PR and release
+# The routine `core` check on Haiku (22 tasks once each), for PR and release
 # checks: copy it, set `ref` and the name, and note why it ran. The window is
 # capped at 117,000 tokens so every call stays below Haiku's 100K price step
-# (bash-readonly-fail-closed reached 115K at the default window). A release
-# that touches compaction or MCP adds its check by trigger (README, `core`).
+# (subagent-read-runbooks reached 88K on 0.9.4). It is the first of a
+# release's four checks on Haiku (README, "The release gate").
 # Koda 0.7.0's `inputTokens` counts cached input, so read token columns with
-# that in mind until the harness subtracts it. Paid: each run needs Lijun's yes.
+# that in mind until the harness subtracts it. Paid: a run needs Lijun's yes,
+# except as part of a koda release's gate.
 #   ./target/release/koda-eval run runs/haiku-core.toml
 name = "haiku-core"
 repeats = 1

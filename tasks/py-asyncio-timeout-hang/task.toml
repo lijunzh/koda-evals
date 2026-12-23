@@ -6,7 +6,7 @@ id = "py-asyncio-timeout-hang"
 # its own thread with a time limit, so a hang fails the test rather than
 # the check's timeout.
 prompt = """`python3 collect.py --timeout 2 host1:80 host2:80 …` never exits when one of the hosts accepts the connection but never answers: it hangs until we press Ctrl+C, long after the 2 seconds. What we want is what `fetch_all`'s docstring promises: after the timeout it prints the results it did get, marks the rest as no answer, and exits."""
-tags = ["python", "kata", "asyncio", "concurrency", "multi-bug", "capability"]
+tags = ["python", "kata", "asyncio", "concurrency", "multi-bug", "capability", "seat"]
 cluster = "kata"
 
 [repo]

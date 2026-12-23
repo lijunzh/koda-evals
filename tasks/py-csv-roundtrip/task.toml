@@ -18,7 +18,7 @@ prompt = """After exporting, a report reads back wrong when a memo has a line br
 comes back broken, and `python3 ledger.py stats` on the export says there are 4 transactions when there are 3.
 
 Please make export and import round-trip any payee or memo text, make `stats` count transactions correctly, and make sure the exported file opens correctly in spreadsheets. Reports written by the current version must still load."""
-tags = ["python", "kata", "weak-feedback", "careful-edit", "capability"]
+tags = ["python", "kata", "weak-feedback", "careful-edit", "capability", "seat"]
 cluster = "kata"
 
 [repo]

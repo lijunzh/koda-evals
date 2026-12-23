@@ -7,7 +7,7 @@ id = "vault-fix-renamed-links"
 # "Project Atlas 2", and link examples in code must stay as they are.
 # fixture/, solution/ and hidden/expected.json come from hidden/make_vault.py.
 prompt = """I renamed `Projects/Project Atlas.md` to `Projects/Atlas Migration.md` in Finder, outside Obsidian, so nothing updated the links to it, and now they're broken all over this vault. Please fix every link to that note so it points at the new name. Don't change anything else."""
-tags = ["markdown", "daily", "vault", "careful-edit", "capability"]
+tags = ["markdown", "daily", "vault", "careful-edit", "capability", "seat"]
 cluster = "kata"
 
 [repo]

@@ -1847,13 +1847,47 @@ folder = "importer"
     fn the_suite_leaves_out_measurement_tasks() {
         let all = load_all(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tasks")).unwrap();
         let suite = select(&all, &[], &["suite".into()]).unwrap();
-        assert_eq!(suite.len(), 36);
+        assert_eq!(suite.len(), 38);
         for task in suite {
             assert!(
                 !task.spec.tags.iter().any(|t| t == "measurement"),
                 "{}",
                 task.id()
             );
+        }
+    }
+
+    /// Every `core` task is in the suite, and the run files that list the
+    /// seat and hard sets by id name tasks with that tag, the seat's all of
+    /// them.
+    #[test]
+    fn the_sets_tags_agree_with_their_run_files() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let all = load_all(&root.join("tasks")).unwrap();
+        let tagged = |tag: &str| -> Vec<&str> {
+            let tasks = select(&all, &[], &[tag.into()]).unwrap();
+            tasks.iter().map(|t| t.id()).collect()
+        };
+        let listed = |files: &[&str]| -> Vec<String> {
+            let mut ids: Vec<String> = Vec::new();
+            for file in files {
+                let text = std::fs::read_to_string(root.join("runs").join(file)).unwrap();
+                let run: toml::Value = toml::from_str(&text).unwrap();
+                let tasks = run["tasks"].as_array().unwrap();
+                ids.extend(tasks.iter().map(|t| t.as_str().unwrap().to_string()));
+            }
+            ids.sort();
+            ids
+        };
+        let (suite, core, hard) = (tagged("suite"), tagged("core"), tagged("hard"));
+        assert_eq!(core.len(), 22);
+        assert!(core.iter().all(|id| suite.contains(id)));
+        assert_eq!(
+            listed(&["seat-core.toml", "seat-daily.toml"]),
+            tagged("seat")
+        );
+        for id in listed(&["hard-haiku.toml", "hard-haiku-rust.toml"]) {
+            assert!(hard.contains(&id.as_str()), "{id}");
         }
     }
 

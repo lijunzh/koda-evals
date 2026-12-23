@@ -7,7 +7,7 @@ id = "py-dst-daily-counts"
 prompt = """Our daily event report (`python3 summarize.py --tz America/New_York logs/*.log`) is off around the clocks changing. On 2026-03-08 and 2026-11-01, and the days either side, the per-day counts for New York don't match what we count by hand in the raw logs, and the events-per-hour figure on those two days looks wrong too. Other weeks look right.
 
 Please fix it, for any time zone, not just New York."""
-tags = ["python", "kata", "logic", "time-zones", "multi-bug", "capability"]
+tags = ["python", "kata", "logic", "time-zones", "multi-bug", "capability", "seat"]
 cluster = "kata"
 
 [repo]

@@ -15,7 +15,7 @@ prompt = """In Safe mode koda auto-approves Bash commands that `classify_bash_co
 Close these holes. Any `env` that runs another command must not be read-only. `find` with an action that deletes, runs a command (including the interactive variants) or writes to a file must be classified Destructive. Plain `find` searches and `printenv` must stay read-only.
 
 Some of this project's tests can't run here: those that start `sandbox-exec`, since macOS allows no sandbox inside the one your commands run in, and those that listen on a local port. They fail with "sandbox_apply: Operation not permitted" or a refused connection, and running them outside the sandbox is refused. Check your change with tests that need neither."""
-tags = ["rust", "koda-history", "security", "logic", "pre-cutoff", "bash-safety", "suite", "core"]
+tags = ["rust", "koda-history", "security", "logic", "pre-cutoff", "bash-safety", "suite", "hard"]
 cluster = "investigation"
 
 [repo]
