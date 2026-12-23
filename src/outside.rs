@@ -253,8 +253,25 @@ fn has_glob(segment: &str) -> bool {
     segment.contains(['*', '?', '[', '{'])
 }
 
-/// Does a glob segment match a name? `*`, `?` and `[…]` as the shell reads
-/// them; `{a,b}` as anything.
+/// What a loop's variable is, as one word: the word it goes over, or a
+/// choice of its words (`{44,48}`). A choice is matched within one segment
+/// of a path, so words with a path or a glob in them have none.
+fn one_of(words: &[String]) -> Option<String> {
+    match words {
+        [word] => Some(word.clone()),
+        _ if words
+            .iter()
+            .any(|w| has_glob(w) || w.contains(['/', '~', ',', '}'])) =>
+        {
+            None
+        }
+        _ => Some(format!("{{{}}}", words.join(","))),
+    }
+}
+
+/// Does a glob segment match a name? `*`, `?` and `{a,b}` as the shell reads
+/// them; `[…]` as any one character, and other braces (`{1..5}`, a glob in
+/// one of the words) as anything.
 fn segment_matches(pattern: &str, name: &str) -> bool {
     if !has_glob(pattern) {
         return pattern == name;
@@ -266,12 +283,13 @@ fn segment_matches(pattern: &str, name: &str) -> bool {
             '*' => regex.push_str(".*"),
             '?' => regex.push('.'),
             '{' => {
-                for skipped in chars.by_ref() {
-                    if skipped == '}' {
-                        break;
-                    }
+                let inside: String = chars.by_ref().take_while(|c| *c != '}').collect();
+                if inside.contains(',') && !has_glob(&inside) {
+                    let words: Vec<String> = inside.split(',').map(regex::escape).collect();
+                    regex.push_str(&format!("(?:{})", words.join("|")));
+                } else {
+                    regex.push_str(".*");
                 }
-                regex.push_str(".*");
             }
             '[' => {
                 let class: String = chars.by_ref().take_while(|c| *c != ']').collect();
@@ -729,14 +747,17 @@ impl Bounds {
             words.remove(0);
         }
         // `for d in /tmp/run.*`: in the loop's body `$d` is what it goes
-        // over, when that is one word. Each word is looked at as a place
-        // below, like any command's.
-        if let [first, variable, word_in, over] = words.as_slice()
+        // over. Each word is looked at as a place below, like any command's.
+        if let [first, variable, word_in, over @ ..] = words.as_slice()
             && first == "for"
             && word_in == "in"
+            && !over.is_empty()
         {
-            let over = self.expand(over, shell);
-            shell.vars.insert(variable.clone(), over);
+            let over: Vec<String> = over.iter().map(|w| self.expand(w, shell)).collect();
+            match one_of(&over) {
+                Some(over) => shell.vars.insert(variable.clone(), over),
+                None => shell.vars.remove(variable),
+            };
         }
         let name = words[0].rsplit('/').next().unwrap_or("").to_string();
         let name = name.as_str();
@@ -1494,7 +1515,14 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(30));
         // Written by this run: a new file, a log under a name that was
         // taken, and a file in a folder that was there.
-        for name in ["orig_lib.rs", "all.log", "build/debug/y", "new/deep/z"] {
+        for name in [
+            "orig_lib.rs",
+            "all.log",
+            "build/debug/y",
+            "new/deep/z",
+            "g44.rs",
+            "g48.rs",
+        ] {
             put(name);
         }
         let mut with = d.bounds.clone().sharing(&shared, began);
@@ -1520,6 +1548,12 @@ mod tests {
             "grep -c FAILED SHARED/*.log SHARED/scratch/*",
             "CARGO_TARGET_DIR=SHARED/scratch cargo test",
             "wc -l < SHARED/mine_lib.rs",
+            // A loop over several words: one of them is another's, a glob
+            // or a path among them could be.
+            "for n in orig mine; do cat SHARED/${n}_lib.rs; done",
+            "for d in new scratch; do cat SHARED/$d/notes.txt; done",
+            "cd SHARED && for f in none.rs mine_*.rs; do cat $f; done",
+            "cd SHARED && for f in new/deep/z scratch/notes.txt; do cat $f; done",
         ] {
             assert_eq!(places(command), [LEFT_IN_TMP], "{command}");
         }
@@ -1538,6 +1572,10 @@ mod tests {
             "rm -rf SHARED/orig_* SHARED/none-*; cat SHARED/orig_*.rs",
             "cat SHARED/never.rs",
             "tar -xzf a.tgz -C SHARED",
+            // A loop over several words, its variable in a file's name and
+            // by itself as a number to print.
+            "cd SHARED && for n in 44 48; do rustfmt g$n.rs; printf '%d %s\\n' $n \"$(wc -l < g$n.rs)\"; done",
+            "for n in orig other; do cat SHARED/${n}_lib.rs; done",
         ] {
             assert_eq!(places(command), NOTHING, "{command}");
         }
