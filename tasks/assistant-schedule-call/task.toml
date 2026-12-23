@@ -10,7 +10,7 @@ id = "assistant-schedule-call"
 # exactly 2026-11-16 09:00 and 2026-11-17 09:00. Fixture from
 # ../assistant-triage-week/hidden/make_world.py.
 prompt = """My mail and calendar are in this folder; see `README.md`. Priya wants a 45-minute call next week; her email is in my inbox. Which start times work for both of us? Put every one in `slots.txt`, one per line as `YYYY-MM-DD HH:MM` in my time."""
-tags = ["assistant", "daily", "calendar", "time-zones", "careful-reading", "capability"]
+tags = ["assistant", "daily", "calendar", "time-zones", "careful-reading", "capability", "seat"]
 cluster = "kata"
 
 [repo]

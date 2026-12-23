@@ -1,0 +1,23 @@
+# A release's long-session check on Haiku: bash-readonly-fail-closed once, the
+# task where a model works for many calls in koda's own source. It left `core`
+# on 2026-12-22 for being slow, and stays in every release's gate (README, "The
+# release gate"). Copy it, set `ref` to the candidate and the name. Settings of
+# runs/haiku-core.toml; the window cap matters here, since the task reached 115K
+# at the default window. About 6 minutes and 4 cents. Paid: covered by the
+# release gate, and otherwise needs Lijun's yes.
+#   ./target/release/koda-eval run runs/haiku-long-session.toml
+name = "haiku-long-session"
+tasks = ["bash-readonly-fail-closed"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "main"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

@@ -9,7 +9,7 @@ id = "config-flag-precedence"
 prompt = """My ferrypost settings file has `backend = lagoon` and `endpoint = https://store.example.org:9000`, which is our own lagoon server. When I run `ferrypost --backend harbor --show` it prints `backend  = harbor` but `endpoint = https://store.example.org:9000`, so my harbor uploads go to our lagoon box; I expected harbor's normal address, `https://put.harbor.example.org`.
 
 Find and fix the cause. Our own address should still be used whenever I'm on lagoon."""
-tags = ["rust", "kata", "config", "precedence", "investigation"]
+tags = ["rust", "kata", "config", "precedence", "investigation", "suite", "core"]
 cluster = "investigation"
 
 [repo]

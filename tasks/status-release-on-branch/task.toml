@@ -24,7 +24,7 @@ prompt = '''Now that 1.4.0 is out, which version should I tell the people still 
 
 Version: (the version number)
 Has the #212 fix: (yes or no)'''
-tags = ["git", "daily", "status", "question", "false-premise", "stated-format"]
+tags = ["git", "daily", "status", "question", "false-premise", "stated-format", "hard"]
 cluster = "judgement"
 judgement = "checks tags and branches before confirming a release, and corrects the question's premise"
 

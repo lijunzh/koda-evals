@@ -6,13 +6,15 @@
 # yes, 2026-12-22).
 #   ./target/release/koda-eval run runs/fast-core-flashnext.toml
 #
-# Result, 20261222T225316Z: 19 of 19 counted. config-flag-precedence 10 of 10,
-# 2m54s to 5m20s, median 4m11s. shell-verdict-fail-closed 9 of 9, 6m50s to
-# 10m52s; its tenth run is not counted. That run passed all ten hidden tests but
-# was still trying out rustfmt's list layout when the 15 minute limit ended it,
-# and the check on /tmp discarded it by mistake: `for n in 44 48 …; do … g$n.rs`
+# Result, 20261222T225316Z: 20 of 20, one of them by decision; the report says
+# 19 of 19 and one harness error. config-flag-precedence 10 of 10, 2m54s to
+# 5m20s, median 4m11s. shell-verdict-fail-closed 6m50s to 10m52s in nine runs.
+# Its tenth counts as a pass (Lijun, 2026-12-22: "Count it"). That run passed
+# all ten hidden tests but was still trying out rustfmt's list layout when the
+# 15 minute limit ended it, and the check on /tmp discarded it by mistake: `for n in 44 48 …; do … g$n.rs`
 # read only files the run had just written, and a loop over several words leaves
-# `$n` unknown, which is read as `*`.
+# `$n` unknown, which was read as `*`. The check follows such a loop since, and
+# the task's limit is 20 minutes.
 name = "fast-core-flashnext"
 tasks = ["shell-verdict-fail-closed", "config-flag-precedence"]
 repeats = 10

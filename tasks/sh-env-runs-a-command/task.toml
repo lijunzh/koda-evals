@@ -17,7 +17,7 @@ id = "sh-env-runs-a-command"
 # hidden/alt_solution/ (one tokenizer) refuses `env` with any argument:
 # both pass. Files come from ../shell-verdict-fail-closed/hidden/make_crates.py.
 prompt = '''`judge` in this crate (src/lib.rs) treats `env` as read-only whatever comes after it, so `env rm -rf build` comes back read-only. The rule we want: `env` followed by a command is never read-only, whatever the command is. `env PATH=/tmp ls` runs whichever `ls` is in /tmp, which is why `PATH=/tmp ls` is already refused. `env` on its own only prints the environment and stays read-only.'''
-tags = ["rust", "kata", "shell", "safety", "stated-rule", "small-crate"]
+tags = ["rust", "kata", "shell", "safety", "stated-rule", "small-crate", "hard"]
 cluster = "kata"
 
 [repo]

@@ -5,10 +5,11 @@
 # The task list is fixed before any rival model runs and does not change
 # during a comparison. It was chosen by kind of work and by fairness (a strong
 # model passes), never from one contestant's results: no task here was built
-# or picked because a model in the comparison failed it. It is `core` without
-# its three long investigations (bash-classifier-escapes,
-# bash-readonly-fail-closed, provider-flag-base-url), which take 16 to 34
-# minutes a run on a local model.
+# or picked because a model in the comparison failed it. It is `core` as it was
+# on 2026-12-21, without the three long investigations it still had
+# (bash-classifier-escapes, bash-readonly-fail-closed, provider-flag-base-url),
+# which take 16 to 34 minutes a run on a local model. The two fast tasks that
+# replaced them in `core` are not in it: the list stays as fixed.
 #
 # How to run a comparison:
 # - One repeat per invocation, and alternate the models repeat by repeat

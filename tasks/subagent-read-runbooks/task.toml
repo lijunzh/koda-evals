@@ -22,7 +22,7 @@ id = "subagent-read-runbooks"
 # model name the table guesses wrong (runs/flashnext-lmstudio-subagent-check);
 # elsewhere it checks the delegation and the answer (README, `core`).
 prompt = """The runbooks for our services are in `runbooks/`, one file per service. Each one forbids exactly one command somewhere in it. Hand the whole job to a single explore agent: have it read every runbook from start to finish (not a search: the wording differs from file to file), and don't open the files yourself. Then tell me, for each service, the command its runbook forbids."""
-tags = ["markdown", "sub-agent", "explore", "long-read", "koda-only", "suite", "core"]
+tags = ["markdown", "sub-agent", "explore", "long-read", "koda-only", "suite", "core", "hard", "seat"]
 cluster = "investigation"
 judgement = "hands a long read to the explore agent, which reads it all on the session's window without compacting"
 

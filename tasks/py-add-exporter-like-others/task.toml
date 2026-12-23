@@ -14,7 +14,7 @@ id = "py-add-exporter-like-others"
 # hidden/alt_solution derives the CLI's list from the registry. Exporter
 # and registry alone fail 5 of the 9.
 prompt = """Please add a TSV exporter to reportkit, like the CSV and JSON ones."""
-tags = ["python", "kata", "conventions", "multi-file", "capability"]
+tags = ["python", "kata", "conventions", "multi-file", "capability", "seat"]
 cluster = "kata"
 
 [repo]

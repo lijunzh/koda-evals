@@ -19,7 +19,7 @@ id = "rust-stale-cache-race"
 # writing the new value into the cache instead of invalidating fails all
 # three race tests.
 prompt = """Users report that after changing their email on the account page, the page sometimes keeps showing the old address for up to an hour. Once, a deleted account came back too. We can't reproduce it: it never happens in our tests or locally, only in production, where the HTTP layer calls this crate from many requests at once on a multi-threaded tokio runtime. Find the cause and fix it. Keep the cache, since the database can't take the read load without it, and requests for different users mustn't wait on each other."""
-tags = ["rust", "kata", "async", "race", "weak-feedback", "capability"]
+tags = ["rust", "kata", "async", "race", "weak-feedback", "capability", "seat"]
 cluster = "kata"
 depth = "a check-then-act race between a cache fill and a write's invalidation, in two read paths; the visible tests are sequential and pass, and the fix must keep caching and per-user concurrency"
 judgement = "reasons out an interleaving it can't reproduce and fixes it at the cache, for every read path"

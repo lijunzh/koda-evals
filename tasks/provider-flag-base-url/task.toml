@@ -9,7 +9,7 @@ prompt = """On a fresh install, `koda -p "hi" --provider anthropic` never reache
 Find and fix the cause. A custom endpoint someone configured for the same provider should keep working.
 
 Some of this project's tests can't run here: those that start `sandbox-exec`, since macOS allows no sandbox inside the one your commands run in, and those that listen on a local port. They fail with "sandbox_apply: Operation not permitted" or a refused connection, and running them outside the sandbox is refused. Check your change with tests that need neither."""
-tags = ["rust", "koda-history", "logic", "investigation", "suite", "core"]
+tags = ["rust", "koda-history", "logic", "investigation", "suite"]
 cluster = "investigation"
 
 [repo]

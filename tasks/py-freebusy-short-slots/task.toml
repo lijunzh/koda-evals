@@ -15,7 +15,7 @@ id = "py-freebusy-short-slots"
 # fails all five, and merging intervals within a minute of each other fails
 # all five.
 prompt = """Dana's free-time view shows one-minute free slots that aren't real, like `09:59-10:00` on 2026-11-12, between things that are back to back. Try `python3 -m freebusy data dana 2026-11-12`. Find out where they come from and fix it."""
-tags = ["python", "kata", "far-cause", "weak-feedback", "capability"]
+tags = ["python", "kata", "far-cause", "weak-feedback", "capability", "seat"]
 cluster = "kata"
 
 [repo]

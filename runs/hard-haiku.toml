@@ -1,0 +1,23 @@
+# Haiku's `hard` list, part one of two: the tasks that run without a memory
+# file. Part two is runs/hard-haiku-rust.toml; the two differ only in `memory`,
+# each task with the setting its pass rate was measured under. For comparing two
+# versions of koda, a prompt or a tool on Haiku: add the second variant. Not a
+# gate, and never for comparing models (README, "`hard`").
+# Measured: status-release-on-branch 6 of 10, assistant-triage-week 29 of 40.
+# Paid: each run needs Lijun's yes.
+#   ./target/release/koda-eval run runs/hard-haiku.toml
+name = "hard-haiku"
+tasks = ["status-release-on-branch", "assistant-triage-week"]
+repeats = 20
+jobs = 3
+memory = "none"
+
+[[variants]]
+name = "koda"
+ref = "main"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000

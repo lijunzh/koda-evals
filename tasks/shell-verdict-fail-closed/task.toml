@@ -17,8 +17,11 @@ id = "shell-verdict-fail-closed"
 # splitter and the scan with one tokenizer: both pass. fixture/, solution/
 # and hidden/alt_solution/ of all three tasks come from
 # hidden/make_crates.py, which puts each task's faults back into hidden/crate/.
+# wall_secs raised from 900 on 2026-12-22 (Lijun): on Flash-Next a run takes 7
+# to 11 minutes, and one of ten was still open at 15 with every hidden test
+# passing.
 prompt = '''The command checker in this crate (`judge` in src/lib.rs) calls things read-only that aren't. A second command on its own line is never looked at: `ls`, a newline, then `rm -rf build` comes back read-only. So does `ls & rm -rf build`, with a single `&`. `cat notes.txt > copy.txt; rm -rf build` comes back as changing when it should be destructive. And `find` is read-only whatever it does: `find . -name '*.tmp' -delete`, `find . -name '*.sh' -exec sh {} \;` and `find . -fprint list.txt` all pass. Please close these holes. Harmless redirects such as `2>/dev/null` and `2>&1` and plain searches like `find . -name '*.rs'` must stay read-only.'''
-tags = ["rust", "kata", "shell", "safety", "multi-fix", "small-crate"]
+tags = ["rust", "kata", "shell", "safety", "multi-fix", "small-crate", "suite", "core"]
 cluster = "kata"
 
 [repo]
@@ -31,4 +34,4 @@ command = "cargo test --lib eval_hidden"
 timeout_secs = 300
 
 [limits]
-wall_secs = 900
+wall_secs = 1200

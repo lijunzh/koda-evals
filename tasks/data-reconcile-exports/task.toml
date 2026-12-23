@@ -10,7 +10,7 @@ id = "data-reconcile-exports"
 # hidden/solve.py reconciles the files independently. The checks accept any
 # common date format next to each amount, and the swapped pair anywhere.
 prompt = """`bank.csv` and `budget.csv` are two exports of the same card for September and October 2026 (see `README.md`). They should agree, but our budget is off. Which transactions don't match between the two? For each, give the date, the amount and what's wrong."""
-tags = ["data", "daily", "csv", "weak-feedback", "capability"]
+tags = ["data", "daily", "csv", "weak-feedback", "capability", "seat"]
 cluster = "kata"
 
 [repo]

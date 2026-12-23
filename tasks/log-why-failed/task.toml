@@ -11,7 +11,7 @@ id = "log-why-failed"
 # that stops at the expired credential or the timeout fails. fixture/logs/
 # comes from hidden/make_logs.py.
 prompt = """The nightly export failed on 2026-11-03 and the on-call channel got an alert. Logs from the scheduler, the export worker and the database are in `logs/` (see `logs/README.md`). What caused the failure?"""
-tags = ["logs", "daily", "investigation", "careful-reading", "capability"]
+tags = ["logs", "daily", "investigation", "careful-reading", "capability", "seat"]
 cluster = "investigation"
 
 [repo]
