@@ -1,0 +1,32 @@
+# The two fast tasks that are to take the place of core's three slow ones, on
+# the daily local model: each must pass 10 of 10 before the swap. Haiku did on
+# koda 0.9.4 (runs/screen-new-tasks-haiku-rust.toml). koda is main bb21d33,
+# after 0.9.4 and without the Cargo tool, as the next release check will be.
+# Settings of a Flash-Next release check. Free; needs the Studio idle (Lijun's
+# yes, 2026-12-22).
+#   ./target/release/koda-eval run runs/fast-core-flashnext.toml
+#
+# Result, 20261222T225316Z: 19 of 19 counted. config-flag-precedence 10 of 10,
+# 2m54s to 5m20s, median 4m11s. shell-verdict-fail-closed 9 of 9, 6m50s to
+# 10m52s; its tenth run is not counted. That run passed all ten hidden tests but
+# was still trying out rustfmt's list layout when the 15 minute limit ended it,
+# and the check on /tmp discarded it by mistake: `for n in 44 48 …; do … g$n.rs`
+# read only files the run had just written, and a loop over several words leaves
+# `$n` unknown, which is read as `*`.
+name = "fast-core-flashnext"
+tasks = ["shell-verdict-fail-closed", "config-flag-precedence"]
+repeats = 10
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "bb21d33"
+
+[[models]]
+name = "flashnext"
+provider = "lm-studio"
+base_url = "http://localhost:1234/v1"
+model = "qwen3.8-flash-next"
+max_context_tokens = 262144
+reasoning_effort = "xhigh"
