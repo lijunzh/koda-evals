@@ -1,0 +1,21 @@
+# 0.9.5 release check on Haiku: compaction; the task pins a small window. Run on 943f071, a branch
+# commit whose code is that of eece81a on koda's main: Esc stopping a turn at
+# once (lijunzh/koda#2159), Koda keeping its environment to itself (#2183),
+# rmcp 3.17 (#2182) and what came since 0.9.4. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-095-compact-check.toml
+#
+# Result, 20261224T154936Z: passed in 1m00s.
+name = "haiku-095-compact-check"
+tasks = ["behaviour-spec-after-compact"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "eece81a"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"

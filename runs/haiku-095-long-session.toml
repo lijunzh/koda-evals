@@ -1,0 +1,22 @@
+# 0.9.5 release check on Haiku: one long session. Run on 943f071, a branch
+# commit whose code is that of eece81a on koda's main: Esc stopping a turn at
+# once (lijunzh/koda#2159), Koda keeping its environment to itself (#2183),
+# rmcp 3.17 (#2182) and what came since 0.9.4. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-095-long-session.toml
+#
+# Result, 20261224T155037Z: passed in 2m20s, no compaction, peak 60K.
+name = "haiku-095-long-session"
+tasks = ["bash-readonly-fail-closed"]
+repeats = 1
+jobs = 1
+memory = "memory/rust-project.md"
+
+[[variants]]
+name = "koda"
+ref = "eece81a"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
