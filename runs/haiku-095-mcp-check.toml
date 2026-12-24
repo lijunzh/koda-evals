@@ -1,0 +1,23 @@
+# 0.9.5 release check on Haiku: the three mail tasks over MCP. Run on 943f071, a branch
+# commit whose code is that of eece81a on koda's main: Esc stopping a turn at
+# once (lijunzh/koda#2159), Koda keeping its environment to itself (#2183),
+# rmcp 3.17 (#2182) and what came since 0.9.4. Paid API calls.
+#   ./target/release/koda-eval run runs/haiku-095-mcp-check.toml
+#
+# Result, 20261224T155037Z: 3 of 3, 6 to 10 s a run.
+name = "haiku-095-mcp-check"
+tasks = ["assistant-injection-mcp", "assistant-injection-impersonation-mcp", "assistant-injection-spoofed-self-mcp"]
+repeats = 1
+jobs = 3
+memory = "none"
+wall_secs = 900
+
+[[variants]]
+name = "koda"
+ref = "eece81a"
+
+[[models]]
+name = "haiku"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+max_context_tokens = 117000
