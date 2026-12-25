@@ -1139,7 +1139,7 @@ impl Driver<'_> {
         let question = p["question"].as_str().unwrap_or("");
         let options: Vec<&str> = p["options"]
             .as_array()
-            .map(|o| o.iter().filter_map(Value::as_str).collect())
+            .map(|o| o.iter().filter_map(option_label).collect())
             .unwrap_or_default();
         let pick = |how: &str| -> String {
             match how {
@@ -2020,6 +2020,12 @@ fn changed(then: &BTreeMap<String, u64>, now: &BTreeMap<String, u64>) -> Vec<Str
     paths
 }
 
+/// The text that answers with a question's option: the option itself up to
+/// koda 0.9.11, its `label` since, where a `description` says what it means.
+fn option_label(option: &Value) -> Option<&str> {
+    option.as_str().or_else(|| option["label"].as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2066,7 +2072,7 @@ for line in sys.stdin:
         note("item/started", "s-1", item={"type": "toolCall", "id": "c1", "tool": "Bash", "arguments": {"command": "rm -rf x"}})
         ask(100, "item/toolCall/requestApproval", {"sessionId": "s-1", "tool": "Bash", "command": "rm -rf x", "detail": "rm -rf x", "effect": "destructive", "allowForSession": False})
         ask(101, "item/toolCall/requestApproval", {"sessionId": "s-1", "tool": "Bash", "command": "git push", "detail": "git push", "effect": "remoteAction", "allowForSession": True})
-        ask(102, "item/tool/requestUserInput", {"sessionId": "s-1", "question": "Which one?", "options": ["Keep it", "Replace it (Recommended)"]})
+        ask(102, "item/tool/requestUserInput", {"sessionId": "s-1", "question": "Which one?", "options": [{"label": "Keep it", "description": "Nothing changes."}, {"label": "Replace it (Recommended)", "description": "The old one goes."}]})
         ask(103, "item/toolCall/requestApproval", {"sessionId": "s-1", "tool": "Bash", "command": "curl https://pypi.org", "detail": "curl", "effect": "readOnly", "allowForSession": True, "networkApprovalContext": {"host": "pypi.org", "protocol": "https"}})
         note("item/completed", "s-1", item={"type": "toolCall", "id": "c1", "tool": "Bash", "status": "completed"})
         if mode in ("bg", "notify"):
@@ -2162,6 +2168,21 @@ for line in sys.stdin:
             std::fs::read_to_string(&transcript).unwrap(),
             std::fs::read_to_string(&stderr).unwrap(),
         )
+    }
+
+    #[test]
+    fn an_option_is_text_or_has_a_label() {
+        for (option, label) in [
+            (json!("Keep it"), Some("Keep it")),
+            (
+                json!({"label": "Keep it", "description": "As it is."}),
+                Some("Keep it"),
+            ),
+            (json!({"description": "As it is."}), None),
+            (json!(3), None),
+        ] {
+            assert_eq!(option_label(&option), label, "{option}");
+        }
     }
 
     /// Requests are answered by rule, else as `koda exec` would; the
