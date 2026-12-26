@@ -21,6 +21,17 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+/// Whether `name`, as koda offered a tool to the model, is `tool`. The tools
+/// that reach other sessions have a second name, koda's from 0.10.0 on.
+fn is_tool(name: &Value, tool: &str) -> bool {
+    let newer = match tool {
+        "SearchSessions" => "SearchThreads",
+        "ReadSession" => "ReadThread",
+        _ => tool,
+    };
+    name == tool || name == newer
+}
+
 /// A stub OpenAI-compatible server on its own threads: each chat request
 /// gets the next reply of `script` (`{"text": …}` or `{"tool": …, "args":
 /// {…}}`), and an empty reply once it is spent. A step with `if_offered`
@@ -101,9 +112,9 @@ fn serve(mut stream: TcpStream, script: &Mutex<VecDeque<Value>>, seen: &Mutex<Ve
             let mut next = script.lock().unwrap().pop_front();
             if let Some(step) = &next
                 && let Some(tool) = step["if_offered"].as_str()
-                && !request["tools"]
-                    .as_array()
-                    .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == tool))
+                && !request["tools"].as_array().is_some_and(|tools| {
+                    tools.iter().any(|t| is_tool(&t["function"]["name"], tool))
+                })
             {
                 next = Some(step["else"].clone());
             }
@@ -616,7 +627,10 @@ fn the_graded_session_finds_an_earlier_one_unless_the_arm_says_none() {
         .find(|e| e["type"] == "tool_call_result" && e["name"] == "SearchSessions")
         .unwrap_or_else(|| panic!("no SearchSessions result: {record:#}"));
     let output = found["output"].as_str().unwrap();
-    assert!(output.contains("1 other session mentions"), "{output}");
+    assert!(
+        output.contains("1 other session mentions") || output.contains("1 other thread mentions"),
+        "{output}"
+    );
     assert!(
         output.contains(session["session_id"].as_str().unwrap()),
         "{output}"
@@ -695,7 +709,7 @@ fn a_file_an_earlier_session_wrote_reaches_the_graded_session_when_it_may_write(
     let offered = |request: &Value, tool: &str| {
         request["tools"]
             .as_array()
-            .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == tool))
+            .is_some_and(|tools| tools.iter().any(|t| is_tool(&t["function"]["name"], tool)))
     };
 
     // Files alone: earlier sessions may write, the search tools are denied.

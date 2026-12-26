@@ -1642,7 +1642,10 @@ say. A koda from before protocol 1 sends no `hello` and is graded as usual.
 Koda 0.8 dropped the protocol number, as Codex's app-server has none: its
 clients and server ship as one version, so `kodaVersion` says what a stream
 speaks, and a `session/started` without `protocolVersion` is read as the
-newest protocol.
+newest protocol. From 0.10 Koda calls a session a thread
+(`thread/started`, `threadId`, `SearchThreads`). The harness, its records and
+the tasks' checks keep the older names, and a newer Koda's messages are read
+into them (`src/names.rs`), so runs of either compare.
 
 Results go to `results/<run>/<timestamp>/` (gitignored):
 - `results.jsonl`: one row per run with pass/fail, the failure kind, the
@@ -1935,19 +1938,21 @@ checks every request the model was sent. A test that runs the harness uses
 `tests/common`, which makes the cache's unlistable folders listable again
 so its temporary directory can be removed.
 
-`tests/fixtures/koda-wire-0.8.ndjson` is what a real koda (0.8, with no
-`protocolVersion`) wrote with `koda exec --json` against a local stub of an
+`tests/fixtures/koda-wire-0.10.ndjson` is what a real koda (0.10, with
+"thread" for "session") wrote with `koda exec --json` against a local stub of an
 OpenAI-compatible server, and `cargo test` always reads it, through the reader
-and through the runner. `koda-wire-v4.ndjson` is the same scripted run from
+and through the runner. `koda-wire-0.8.ndjson` is the same scripted run from
+koda 0.8 to 0.9 (no `protocolVersion`), `koda-wire-v4.ndjson` is from
 koda 0.7.14 (protocol 4; 0.8 only dropped the number), `koda-wire-v3.ndjson`
 from koda 0.7.13 (protocol 3, Codex's names; protocol 4 changed only what
 reading a stored session returns, so the two streams differ only in the
 version), `koda-wire-v2.ndjson` from koda 0.7.0 to 0.7.12 (protocol 2, before
 koda took Codex's names), and `koda-wire-v1.ndjson` from koda 0.6's
 `stream-json`, which the peer wrappers still write; a test checks that all
-five grade the same. The older builds were captured before their release's
+six grade the same. The older builds were captured before their release's
 version bump, so their `kodaVersion` names the release before; the 0.8
-capture is from koda `main` after 0.9.0 (773a5df) and names 0.9.0. Nothing
+capture is from koda `main` after 0.9.0 (773a5df) and names 0.9.0,
+and the 0.10 capture is from before that release and names 0.9.13. Nothing
 compares them with today's koda, so record the newest one again whenever
 the protocol or koda's behaviour on the scripted run changes; a new koda
 release line that changes the shape gets its own
@@ -1955,7 +1960,8 @@ release line that changes the shape gets its own
 key:
 
 ```bash
-bin/capture-koda-wire ~/repo/koda/target/debug/koda          # koda 0.8
+bin/capture-koda-wire ~/repo/koda/target/debug/koda          # koda 0.10
+bin/capture-koda-wire <a koda 0.8 to 0.9 build> 0.8          # no number
 bin/capture-koda-wire <a koda 0.7.14 build> v4               # protocol 4
 bin/capture-koda-wire <a koda 0.7.13 build> v3               # protocol 3
 bin/capture-koda-wire <a koda 0.7.0 to 0.7.12 build> v2      # protocol 2

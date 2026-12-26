@@ -856,6 +856,7 @@ impl Task {
             std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
         let spec: TaskFile =
             toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+        crate::names::check_task(&text).with_context(|| path.display().to_string())?;
 
         let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if spec.id != dir_name {

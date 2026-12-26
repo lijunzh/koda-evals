@@ -165,6 +165,11 @@ const CAPTURED_08: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/koda-wire-0.8.ndjson"
 );
+/// Koda 0.10, which calls a session a thread; captured before its version bump.
+const CAPTURED_010: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/koda-wire-0.10.ndjson"
+);
 
 #[test]
 fn a_koda_exec_run_is_graded_from_its_protocol() {
@@ -178,6 +183,7 @@ fn a_koda_exec_run_is_graded_from_its_protocol() {
         (CAPTURED_V3, Some(3), "0.7.12", 18),
         (CAPTURED_V4, Some(4), "0.7.13", 18),
         (CAPTURED_08, None, "0.9.0", 19),
+        (CAPTURED_010, None, "0.9.13", 19),
     ] {
         graded_from_protocol(captured, version, koda, api_calls);
     }

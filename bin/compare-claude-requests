@@ -202,8 +202,8 @@ def run_koda(koda, model, root, profile, url):
     common = ["--json", "--mode", "auto", "--provider", "anthropic", "--model", model,
               "--base-url", url, "--project-root", str(cwd)]
     first = run([koda, "exec", PROMPTS[0], *common], cwd, env, profile)
-    session = next(json.loads(l)["params"]["sessionId"] for l in first.splitlines()
-                   if '"exec/summary"' in l)
+    summary = next(json.loads(l)["params"] for l in first.splitlines() if '"exec/summary"' in l)
+    session = summary.get("threadId") or summary["sessionId"]  # koda 0.10.0 on, and before
     run([koda, "exec", "resume", session, PROMPTS[1], *common], cwd, env, profile)
 
 

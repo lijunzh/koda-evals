@@ -435,8 +435,10 @@ def play(koda, wire, scenario, root, profile):
             common = ["--json", "--mode", mode, *wire.args(url), "--project-root", str(project)]
             if session is None:
                 out = run([koda, "exec", prompt, *common], project, env, profile)
-                session = next(json.loads(line)["params"]["sessionId"] for line in out.splitlines()
+                summary = next(json.loads(line)["params"] for line in out.splitlines()
                                if '"exec/summary"' in line)
+                # Koda 0.10.0 on, and before.
+                session = summary.get("threadId") or summary["sessionId"]
             else:
                 run([koda, "exec", "resume", session, prompt, *common], project, env, profile)
     finally:

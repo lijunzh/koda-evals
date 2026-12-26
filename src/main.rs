@@ -12,6 +12,7 @@ mod check;
 mod earlier;
 mod keys;
 mod klog;
+mod names;
 mod outside;
 mod proc;
 mod project;

@@ -1144,7 +1144,7 @@ pub(crate) fn exec(l: &Launch, halt: &AtomicBool, spent: &Mutex<f64>) -> Result<
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 let _ = writeln!(file, "{line}");
-                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                let Ok(v) = serde_json::from_str::<Value>(&line).map(crate::names::read) else {
                     continue;
                 };
                 let mut g = live.lock().unwrap_or_else(|e| e.into_inner());
