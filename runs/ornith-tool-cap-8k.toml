@@ -3,8 +3,8 @@
 # per-result cap at 8,000 chars (about 2.3K tokens). The baseline is the same
 # twelve rows in results/ornith-redo/ on 4926824, where the cap is 13,107
 # chars and Bash summaries skip it. Measured before running: 8,000 keeps 87%
-# of tool tokens, Read is 73% of them, so expect a small effect; see
-# "Koda - Code Mode for Long Tasks (Oct 2026)". Queued behind the rec set.
+# of tool tokens, Read is 73% of them, so expect a small effect.
+# Queued behind the rec set.
 #   lms load ornith-1.5-35b-a3b --identifier ornith -c 131072 -y
 #   ./target/release/koda-eval run runs/ornith-tool-cap-8k.toml --jobs 1
 name = "ornith-tool-cap-8k"
