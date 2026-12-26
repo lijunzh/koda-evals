@@ -138,6 +138,8 @@ struct Client {
     /// Finished turns not yet claimed, by id.
     finished: HashMap<String, Value>,
     declined: u64,
+    /// Whether this Koda says "thread" for a session (0.10.0 on).
+    threads: bool,
 }
 
 impl Client {
@@ -162,11 +164,20 @@ impl Client {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, Stop> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
+        self.send(&crate::names::request(
+            id,
+            method,
+            params.clone(),
+            self.threads,
+        ))?;
         loop {
             let message = self.next()?;
             if message.get("method").is_none() && message["id"].as_u64() == Some(id) {
                 return match message.get("error") {
+                    Some(error) if !self.threads && crate::names::says_thread(method, error) => {
+                        self.threads = true;
+                        self.request(method, params)
+                    }
                     Some(error) => Err(Stop::Failed(format!(
                         "koda refused {method}: {}",
                         error["message"].as_str().unwrap_or("no reason given")
@@ -267,7 +278,7 @@ pub fn run(serve: &mut Command, script: &Script) -> Result<Ended> {
                 let _ = keep.write_all(b"\n");
             }
             if let Ok(message) = serde_json::from_slice::<Value>(&line) {
-                let _ = tx.send(message);
+                let _ = tx.send(crate::names::read(message));
             }
         }
     });
@@ -279,6 +290,7 @@ pub fn run(serve: &mut Command, script: &Script) -> Result<Ended> {
         next_id: 1,
         finished: HashMap::new(),
         declined: 0,
+        threads: false,
     };
     let mut ended = Ended::default();
     let stop = converse(&mut client, script, &mut ended).err();

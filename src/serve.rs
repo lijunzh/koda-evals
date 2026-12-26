@@ -596,6 +596,7 @@ impl Conn {
                     Ok(_) => {}
                 }
                 let value = serde_json::from_slice::<Value>(&line)
+                    .map(crate::names::read)
                     .unwrap_or_else(|_| json!({"unparsed": String::from_utf8_lossy(&line)}));
                 if tx.send(value).is_err() {
                     break;
@@ -669,6 +670,8 @@ struct Driver<'a> {
     conn: Option<Conn>,
     out: File,
     next_id: u64,
+    /// Whether this Koda says "thread" for a session (0.10.0 on).
+    threads: bool,
     start: Instant,
     deadline: Instant,
     /// Lines written to the transcript.
@@ -731,6 +734,7 @@ pub fn run(server: &dyn Fn() -> Result<Command>, script: &Script) -> Result<Ende
         conn: Some(conn),
         out,
         next_id: 1,
+        threads: false,
         start,
         deadline: start + script.limit,
         lines: 0,
@@ -846,13 +850,22 @@ impl Driver<'_> {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, Stop> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
+        self.send(&crate::names::request(
+            id,
+            method,
+            params.clone(),
+            self.threads,
+        ))?;
         loop {
             let Some(message) = self.next(Duration::from_secs(3600))? else {
                 continue;
             };
             if message.get("method").is_none() && message["id"].as_u64() == Some(id) {
                 return match message.get("error") {
+                    Some(error) if !self.threads && crate::names::says_thread(method, error) => {
+                        self.threads = true;
+                        self.request(method, params)
+                    }
                     Some(error) => Err(Stop::Failed(format!(
                         "koda refused {method}: {}",
                         error["message"].as_str().unwrap_or("no reason given")

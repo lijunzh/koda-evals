@@ -42,7 +42,7 @@ use serde_json::{Value, json};
 
 use crate::project::{self, Memory, Stage};
 use crate::task::{self, Task};
-use crate::transcript::{PAST_SESSION_TOOLS, Transcript};
+use crate::transcript::{PAST_SESSION_TOOLS, PAST_THREAD_TOOLS, Transcript};
 use crate::{build, check, earlier, keys, klog, proc, serve, util};
 
 #[derive(Debug, Deserialize)]
@@ -246,13 +246,16 @@ impl PastSessions {
             PastSessions::NoAccess => {
                 let agents = config.join("koda").join("agents");
                 std::fs::create_dir_all(&agents)?;
+                // By both releases' names: a name a koda doesn't have denies
+                // nothing, and it says so in a warning.
+                let denied = [PAST_SESSION_TOOLS, PAST_THREAD_TOOLS].concat();
                 let agent = json!({
                     "name": "koda",
                     "description": "Default interactive agent with full tool access.",
                     "system_prompt":
                         "You are an interactive CLI agent for software engineering tasks.",
                     "allowed_tools": [],
-                    "disallowed_tools": PAST_SESSION_TOOLS,
+                    "disallowed_tools": denied,
                     "trust": "auto",
                 });
                 std::fs::write(
@@ -2343,7 +2346,12 @@ provider = "anthropic"
         let agent: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         assert_eq!(
             agent["disallowed_tools"],
-            json!(["SearchSessions", "ReadSession"])
+            json!([
+                "SearchSessions",
+                "ReadSession",
+                "SearchThreads",
+                "ReadThread"
+            ])
         );
         assert_eq!(agent["allowed_tools"], json!([]));
         assert_eq!(agent["trust"], "auto");

@@ -6,14 +6,16 @@ actual output. This runs the given `koda` against a local stub of an
 OpenAI-compatible server and saves stdout as tests/fixtures/koda-wire-<name>.ndjson.
 Nothing leaves the machine: no model, no API key.
 
-    bin/capture-koda-wire ~/repo/koda/target/debug/koda      # koda 0.8, no protocolVersion
+    bin/capture-koda-wire ~/repo/koda/target/debug/koda      # koda 0.10, "thread" for "session"
+    bin/capture-koda-wire <koda 0.8 to 0.9> 0.8              # no protocolVersion
     bin/capture-koda-wire <koda 0.7.14> v4                   # protocol 4
     bin/capture-koda-wire <koda 0.7.13> v3                   # protocol 3
     bin/capture-koda-wire <koda 0.7.0 to 0.7.12> v2          # protocol 2
     bin/capture-koda-wire <koda 0.6> v1                      # protocol 1
 
 Koda 0.8 dropped `protocolVersion`: its stream is named by the koda release
-line (`koda-wire-0.8.ndjson`), the older ones by their protocol. Everything
+line (`koda-wire-0.8.ndjson`, and `koda-wire-0.10.ndjson` from when a session
+became a thread), the older ones by their protocol. Everything
 from protocol 2 on is `koda exec --json` (3 took Codex's names, 0.7.13);
 protocol 1 was `koda -p --output-format stream-json`. The same run captured
 in each must grade the same.
@@ -34,8 +36,8 @@ import threading
 
 FIXTURES = pathlib.Path(__file__).parent.parent / "tests/fixtures"
 # The fixture name for today's koda; a release line, not a protocol number.
-CURRENT = "0.8"
-OLD_PROTOCOLS = ["v1", "v2", "v3", "v4"]
+CURRENT = "0.10"
+OLD_PROTOCOLS = ["v1", "v2", "v3", "v4", "0.8"]
 WINDOW = "12000"
 LOOP_REPEATS = 5
 FILES = 40

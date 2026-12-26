@@ -47,7 +47,8 @@ use serde_json::{Value, json};
 /// `modelProvider`, `cacheWriteInputTokens`, `reasoningOutputTokens`) and 4
 /// (0.7.14, whose change, flat stored turn items, isn't in what `koda exec`
 /// writes). Koda 0.8 dropped `protocolVersion`; its `kodaVersion` says what
-/// a stream speaks, and today every release reads as 4 does.
+/// a stream speaks: every release reads as 4 does, those from 0.10.0 once
+/// "thread" is read as "session" (`names.rs`).
 const PROTOCOL_VERSIONS: [u64; 3] = [2, 3, 4];
 
 /// The record's own format version. Bump it when a field changes meaning,
@@ -68,8 +69,13 @@ pub const DELEGATION_TOOLS: &[&str] = &["InvokeAgent", "SpawnAgent"];
 /// Tools that change files.
 pub const EDIT_TOOLS: &[&str] = &["Edit", "Write"];
 
-/// Koda's tools that reach the user's other sessions (koda 0.8.3 on).
+/// Koda's tools that reach the user's other sessions (koda 0.8.3 on), as the
+/// record names them: from koda 0.10.0 they are `SearchThreads` and
+/// `ReadThread`, read as these (`names.rs`).
 pub const PAST_SESSION_TOOLS: &[&str] = &["SearchSessions", "ReadSession"];
+
+/// The same tools as koda 0.10.0 on names them.
+pub const PAST_THREAD_TOOLS: &[&str] = &["SearchThreads", "ReadThread"];
 
 /// The least model time a speed figure is taken over. Below it a slow first
 /// token or one long answer moves the figure more than the machine does.
@@ -425,7 +431,7 @@ impl Transcript {
                 continue;
             };
             if value.get("jsonrpc").is_some() {
-                t.capture_v2(&value);
+                t.capture_v2(&crate::names::read(value));
                 continue;
             }
             let kind = value["type"].as_str().unwrap_or("untyped").to_string();
@@ -1367,6 +1373,8 @@ not json
     const CAPTURED_V4: &str = include_str!("../tests/fixtures/koda-wire-v4.ndjson");
     /// And as koda 0.8 writes it, with no `protocolVersion`.
     const CAPTURED_08: &str = include_str!("../tests/fixtures/koda-wire-0.8.ndjson");
+    /// And as koda 0.10 writes it, with "thread" for "session".
+    const CAPTURED_010: &str = include_str!("../tests/fixtures/koda-wire-0.10.ndjson");
 
     #[test]
     fn reads_what_koda_exec_wrote() {
@@ -1375,6 +1383,7 @@ not json
             (CAPTURED_V3, Some(3)),
             (CAPTURED_V4, Some(4)),
             (CAPTURED_08, None),
+            (CAPTURED_010, None),
         ] {
             reads_koda_exec(captured, version);
         }
@@ -1446,8 +1455,12 @@ not json
         let summary = t.summary.as_ref().unwrap();
         // Since koda #2028 the session's pinned 12,000-token window reaches
         // the explore agent, which compacts once after reading the long
-        // note: one more call in the 0.8 capture than in earlier ones.
-        let explore_calls = if captured == CAPTURED_08 { 4 } else { 3 };
+        // note: one more call in the 0.8 and later captures than in earlier ones.
+        let explore_calls = if [CAPTURED_08, CAPTURED_010].contains(&captured) {
+            4
+        } else {
+            3
+        };
         assert_eq!(
             summary["usage_by_agent"]["explore"]["api_calls"],
             explore_calls
@@ -1491,12 +1504,14 @@ not json
         let v3 = Transcript::parse(CAPTURED_V3);
         let v4 = Transcript::parse(CAPTURED_V4);
         let v08 = Transcript::parse(CAPTURED_08);
+        let v010 = Transcript::parse(CAPTURED_010);
         assert_eq!(v1.protocol_version(), Some(1));
         assert_eq!(graded(&v2), graded(&v1));
         assert_eq!(graded(&v3), graded(&v1));
         assert_eq!(graded(&v4), graded(&v1));
         assert_eq!(graded(&v08), graded(&v1));
-        for t in [&v1, &v2, &v3, &v4, &v08] {
+        assert_eq!(graded(&v010), graded(&v1));
+        for t in [&v1, &v2, &v3, &v4, &v08, &v010] {
             let last_call = t.tool_calls().map(|c| c.index).max().unwrap();
             assert!(t.final_message_index().unwrap() > last_call);
         }
