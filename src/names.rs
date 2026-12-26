@@ -111,6 +111,49 @@ pub fn says_thread(method: &str, error: &Value) -> bool {
     method.starts_with("session/") && error["code"].as_i64() == Some(METHOD_NOT_FOUND)
 }
 
+/// Refuse a task that names the tools as koda 0.10.0 on does: records have
+/// the older names, so its checks would match nothing and pass or fail for
+/// no reason.
+pub fn check_task(text: &str) -> anyhow::Result<()> {
+    for (newer, older) in TOOLS {
+        if text.contains(&format!("\"{newer}\"")) {
+            anyhow::bail!(
+                "write {older:?} for {newer:?}: records name the tool as koda did through 0.9"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Put before a Python stand-in for `koda serve` that speaks the older
+/// names, it makes one that speaks the newer: it knows no `session/…`
+/// method, and says "thread" on the wire both ways.
+#[cfg(test)]
+pub const SPEAKS_THREAD: &str = r#"
+import json as _json, sys as _sys
+class _In:
+    def __init__(self, real): self.real = real
+    def __iter__(self): return iter(self.readline, "")
+    def readline(self):
+        while True:
+            line = self.real.readline()
+            if not line: return line
+            m = _json.loads(line)
+            if not str(m.get("method", "")).startswith("session/"):
+                if "sessionId" in m.get("params", {}): _sys.exit("an older name: " + line)
+                return line.replace('"thread/', '"session/').replace("threadId", "sessionId")
+            _sys.stdout.real.write(_json.dumps({"jsonrpc": "2.0", "id": m["id"],
+                "error": {"code": -32601, "message": "no method " + m["method"]}}) + "\n")
+            _sys.stdout.real.flush()
+class _Out:
+    def __init__(self, real): self.real = real
+    def flush(self): self.real.flush()
+    def write(self, text):
+        text = text.replace("session", "thread").replace("Session", "Thread")
+        self.real.write(text.replace("ForThread", "ForSession"))
+_sys.stdin, _sys.stdout = _In(_sys.stdin), _Out(_sys.stdout)
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +207,13 @@ mod tests {
             request(1, "turn/start", params, true)["method"],
             "turn/start"
         );
+    }
+
+    #[test]
+    fn a_task_names_the_tools_as_records_do() {
+        assert!(check_task(r#"call = { name = ["SearchSessions"] }"#).is_ok());
+        let refused = check_task(r#"call = { name = ["ReadThread"] }"#).unwrap_err();
+        assert!(refused.to_string().contains("ReadSession"), "{refused}");
     }
 
     #[test]

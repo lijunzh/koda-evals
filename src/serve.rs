@@ -1598,6 +1598,8 @@ impl Driver<'_> {
         let conn = Conn::open(server, self.script.transport, self.script.socket)
             .map_err(|e| Stop::Failed(format!("the new server didn't start: {e:#}")))?;
         self.conn = Some(conn);
+        // Another process, which may be another version.
+        self.threads = false;
         self.initialize()?;
         // What comes while rejoining is held back until what was missed is
         // read, then goes after it, as it came: the transcript keeps the
@@ -2251,6 +2253,18 @@ for line in sys.stdin:
         assert_eq!(summary["success"], true);
         assert_eq!(summary["toolCalls"], json!({"Bash": 1}));
         assert_eq!(summary["usage"]["inputTokens"], 10);
+        // A koda that says "thread" holds the same session.
+        let newer = [crate::names::SPEAKS_THREAD, STAND_IN].concat();
+        let (same, reads_alike, _) = hold_on(&newer, "ok", &spec);
+        assert_eq!(same.failure, None, "{reads_alike}");
+        let calls = |text: &str| -> Vec<Value> {
+            let lines = text
+                .lines()
+                .map(|l| serde_json::from_str::<Value>(l).unwrap());
+            lines.map(|l| l["method"].clone()).collect()
+        };
+        assert_eq!(calls(&reads_alike), calls(&transcript));
+        assert!(!reads_alike.contains("thread"), "{reads_alike}");
         // The record reads it as it reads `koda exec`'s stream.
         let record = crate::transcript::Transcript::parse(&transcript);
         assert_eq!(record.final_message(), Some("first reply"));
@@ -2452,8 +2466,14 @@ for line in sys.stdin:
             restart = {}
             "#,
         );
-        for mode in ["notify", "list"] {
-            let (ended, transcript, _) = hold_on(RESTARTED, mode, &spec);
+        // And the same on a koda that says "thread".
+        let newer = [crate::names::SPEAKS_THREAD, RESTARTED].concat();
+        for (mode, stand_in) in [
+            ("notify", RESTARTED),
+            ("list", RESTARTED),
+            ("notify", newer.as_str()),
+        ] {
+            let (ended, transcript, _) = hold_on(stand_in, mode, &spec);
             assert_eq!(ended.failure, None, "{mode}: {transcript}");
             let expected = if mode == "notify" {
                 Updates::Changed

@@ -435,9 +435,18 @@ sys.exit(5 if mode == "dirty" else 0)
 "#;
 
     fn hold(mode: &str, prompts: &[&str], limit: Duration) -> (Ended, String, String) {
+        hold_on(STAND_IN, mode, prompts, limit)
+    }
+
+    fn hold_on(
+        stand_in: &str,
+        mode: &str,
+        prompts: &[&str],
+        limit: Duration,
+    ) -> (Ended, String, String) {
         let tmp = tempfile::tempdir().unwrap();
         let program = tmp.path().join("serve.py");
-        std::fs::write(&program, STAND_IN).unwrap();
+        std::fs::write(&program, stand_in).unwrap();
         let stream = tmp.path().join("earlier-1.ndjson");
         let stderr = tmp.path().join("stderr.log");
         let mut serve = Command::new("python3");
@@ -492,6 +501,17 @@ sys.exit(5 if mode == "dirty" else 0)
         // The server's side is kept whole, lines that aren't JSON included.
         assert_eq!(stream.matches("turn/completed").count(), 2);
         assert!(stream.contains("session/started") && stream.contains("not json"));
+    }
+
+    /// A koda that says "thread" holds the same session.
+    #[test]
+    fn a_koda_that_says_thread_is_spoken_to_in_its_words() {
+        let newer = [crate::names::SPEAKS_THREAD, STAND_IN].concat();
+        let (ended, stream, _) = hold_on(&newer, "ok", &["note this", "and this"], LONG);
+        assert_eq!(ended.failure, None, "{stream}");
+        assert_eq!(ended.session_id.as_deref(), Some("s-1"));
+        assert_eq!((ended.turns, ended.declined), (2, 2));
+        assert!(stream.contains("thread/started"), "kept as it came");
     }
 
     #[test]

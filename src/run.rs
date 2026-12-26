@@ -246,8 +246,8 @@ impl PastSessions {
             PastSessions::NoAccess => {
                 let agents = config.join("koda").join("agents");
                 std::fs::create_dir_all(&agents)?;
-                // By both releases' names: a name a koda doesn't have denies
-                // nothing, and it says so in a warning.
+                // By both releases' names: one that a koda doesn't have denies
+                // nothing.
                 let denied = [PAST_SESSION_TOOLS, PAST_THREAD_TOOLS].concat();
                 let agent = json!({
                     "name": "koda",
